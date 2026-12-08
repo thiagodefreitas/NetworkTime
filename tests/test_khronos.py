@@ -105,10 +105,15 @@ def test_guard_without_attack_is_ntp():
     np.testing.assert_allclose(g.offset, estimators.rfc5905_combine(meas[:4]).offset)
 
 
+DATASET = sorted(glob.glob("data/interop/2026/*.jsonl"))
+needs_dataset = pytest.mark.skipif(not DATASET, reason="the interop dataset is not in the sdist")
+
+
 def _lines():
-    return [ln for f in sorted(glob.glob("data/interop/2026/*.jsonl")) for ln in open(f, encoding="utf-8")]
+    return [ln for f in DATASET for ln in open(f, encoding="utf-8")]
 
 
+@needs_dataset
 def test_interop_khronos_on_dataset():
     rows = interop_khronos(_lines())
     assert len(rows) >= 5
@@ -129,7 +134,8 @@ def test_interop_khronos_flags_outliers_and_alarm():
     assert r["outliers"] == ["liar"] and r["alarm"]
 
 
-def test_cli_dataset_khronos(tmp_path):
+@needs_dataset
+def test_cli_dataset_khronos():
     out = subprocess.run([sys.executable, "-m", "ntpstats", "dataset", "data/interop", "--khronos"],
                          capture_output=True, text=True, check=True).stdout
     assert "Khronos (RFC 9523)" in out and "normal" in out
