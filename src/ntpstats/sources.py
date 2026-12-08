@@ -23,6 +23,9 @@
 * **PHC, OCP Time Card, AWS ClockBound, Meta fbclock**: see
   :mod:`ntpstats.hwclocks` (``watch phc``, ``timecard``, ``clockbound``,
   ``fbclock``).
+* **Statime** (ntpd-rs renamed, from 2.0): ``statime status -f prometheus``
+  or the ``statime-metrics`` exporter (http://127.0.0.1:9975/metrics); see
+  :func:`parse_ntpdrs_metrics` for the metric names read.
 * **ntpd-rs**: ``ntp-ctl -f prometheus status``, or the metrics exporter's
   HTTP endpoint (give its URL as the command). ntpd-rs 1.x exports per-source
   ``ntp_source_offset_seconds`` (source - local, the ntpd convention),
@@ -227,21 +230,46 @@ _PROM_LABEL = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
 
 
 def parse_ntpdrs_metrics(text: str) -> Dict[str, object]:
-    """One ntpd-rs observation from its Prometheus text output (``ntp-ctl -f prometheus status``)."""
+    """One ntpd-rs or Statime observation from its Prometheus text output.
+
+    ntpd-rs 1.x (``ntp-ctl -f prometheus status``) exports ``ntp_source_*``
+    and ``ntp_system_*``. Statime, the new name of ntpd-rs from 2.0
+    (``statime status -f prometheus``), is moving to ``statime_link_*`` and
+    ``statime_*`` names; those are read too, as published on its
+    ``update-metrics`` branch in December 2026 (``statime_link_offset_seconds``,
+    ``statime_link_delay_seconds``), and may still change before 2.0.
+    Statime exports no per-link uncertainty: the sample is then the median of
+    the links' offsets, and ``min_uncertainty`` is missing.
+    """
     sources: Dict[str, Dict[str, float]] = {}
     system: Dict[str, float] = {}
+    flavour = ""
     for name, labels, value in parse_prometheus_text(text):
-        if name.startswith("ntp_source_"):
-            key = labels.get("id") or labels.get("address") or labels.get("name", "?")
-            src = sources.setdefault(key, {})
-            src[name[len("ntp_source_"):]] = value
-        elif name.startswith("ntp_system_"):
-            system[name[len("ntp_system_"):]] = value
+        for prefix, fl in (("ntp_source_", "ntpd-rs"), ("statime_link_", "statime")):
+            if name.startswith(prefix):
+                key = labels.get("id") or labels.get("network_address") or labels.get("address") \
+                    or labels.get("name", "?")
+                sources.setdefault(key, {})[name[len(prefix):]] = value
+                flavour = flavour or fl
+                break
+        else:
+            if name.startswith("ntp_system_"):
+                system[name[len("ntp_system_"):]] = value
+                flavour = flavour or "ntpd-rs"
+            elif name.startswith("statime_") and not name.startswith(("statime_link_", "statime_spawner_",
+                                                                     "statime_ntp_server_", "statime_ntske_")):
+                system[name[len("statime_"):]] = value
+                flavour = "statime" if flavour in ("", "statime") else flavour
     if not sources and not system:
-        raise SourceError("no ntpd-rs metrics in the output (expected ntp_source_* / ntp_system_* lines)")
+        raise SourceError("no ntpd-rs or Statime metrics in the output (expected ntp_source_*, ntp_system_* or "
+                          "statime_* lines)")
     rows = [(v["offset_seconds"], v.get("uncertainty_seconds", float("nan")), v.get("delay_seconds", float("nan")))
             for v in sources.values() if "offset_seconds" in v]
     if not rows:
+        if flavour == "statime" or any(k.startswith("uptime") for k in system):
+            raise SourceError("this Statime/ntpd-rs 2.0 does not export per-source offsets yet (ntp_source_offset_"
+                              "seconds was removed in the 2.0 pre-releases and statime_link_offset_seconds is not "
+                              "released); use ntpd-rs 1.x, a packet capture or the Prometheus history")
         raise SourceError("this ntpd-rs does not export per-source offsets (the 2.0 pre-releases removed "
                           "ntp_source_offset_seconds); use ntpd-rs 1.x, a packet capture or the Prometheus history")
     off = [r[0] for r in rows]
@@ -252,31 +280,52 @@ def parse_ntpdrs_metrics(text: str) -> Dict[str, object]:
         best = min(range(len(rows)), key=lambda i: unc[i])
     else:
         offset = sorted(off)[len(off) // 2]
-        best = 0
+        delays = [r[2] if r[2] == r[2] else float("inf") for r in rows]
+        best = min(range(len(rows)), key=lambda i: delays[i])
+
+    def sysval(*keys):
+        return next((system[k] for k in keys if k in system), float("nan"))
     return {
         "offset": float(offset),
         "sources": float(len(rows)),
         "min_uncertainty": float(rows[best][1]),
         "delay": float(rows[best][2]),
-        "root_delay": system.get("root_delay_seconds", float("nan")),
-        "root_dispersion": system.get("root_dispersion_seconds", float("nan")),
-        "stratum": system.get("stratum", float("nan")),
+        "root_delay": sysval("root_delay_seconds", "root_delay"),
+        "root_dispersion": sysval("root_dispersion_seconds", "root_dispersion"),
+        "stratum": sysval("stratum", "ntp_stratum"),
+        "flavour": flavour,
     }
 
 
-def sample_ntpdrs(cmd: Sequence[str] = ("ntp-ctl", "-f", "prometheus", "status")) -> Dict[str, object]:
-    """Sample ntpd-rs with ``ntp-ctl``, or from its metrics exporter when ``cmd`` is one http(s) URL."""
+def _metrics_text(cmd: Sequence[str]) -> str:
     if len(cmd) == 1 and str(cmd[0]).startswith(("http://", "https://")):
         import urllib.request
 
         try:
             with urllib.request.urlopen(str(cmd[0]), timeout=5.0) as resp:  # noqa: S310 (scheme checked above)
-                text = resp.read().decode("utf-8", "replace")
+                return resp.read().decode("utf-8", "replace")
         except OSError as exc:
             raise SourceError(f"{cmd[0]}: {exc}") from exc
-    else:
-        text = _run(cmd)
+    return _run(cmd)
+
+
+def sample_ntpdrs(cmd: Sequence[str] = ("ntp-ctl", "-f", "prometheus", "status")) -> Dict[str, object]:
+    """Sample ntpd-rs 1.x with ``ntp-ctl``, or from its metrics exporter when ``cmd`` is one http(s) URL."""
+    try:
+        text = _metrics_text(cmd)
+    except SourceError as exc:
+        if str(exc) == "ntp-ctl not found":
+            raise SourceError("ntp-ctl not found; from 2.0 ntpd-rs is called Statime: use 'watch statime'") from exc
+        raise
     d = parse_ntpdrs_metrics(text)
+    d["time"] = time.time()
+    return d
+
+
+def sample_statime(cmd: Sequence[str] = ("statime", "status", "-f", "prometheus")) -> Dict[str, object]:
+    """Sample Statime (ntpd-rs 2.0 and later) with ``statime status``, or from ``statime-metrics``
+    (default ``http://127.0.0.1:9975/metrics``) when ``cmd`` is one http(s) URL."""
+    d = parse_ntpdrs_metrics(_metrics_text(cmd))
     d["time"] = time.time()
     return d
 
@@ -339,7 +388,8 @@ def prometheus_query_range(url: str, query: str, start: float, end: float, step=
 
 #: daemon -> sampler function name (resolved at call time so it can be patched/replaced)
 SAMPLERS: Dict[str, str] = {"chrony": "sample_chrony", "ntpd": "sample_ntpq", "ptp4l": "sample_pmc",
-                            "ptpcheck": "sample_ptpcheck", "ntpd-rs": "sample_ntpdrs", "gpsd": "sample_gpsd",
+                            "ptpcheck": "sample_ptpcheck", "ntpd-rs": "sample_ntpdrs", "statime": "sample_statime",
+                            "gpsd": "sample_gpsd",
                             "phc": "sample_phc", "timecard": "sample_timecard", "clockbound": "sample_clockbound",
                             "fbclock": "sample_fbclock"}
 NUMERIC_EXTRAS = {
@@ -349,6 +399,7 @@ NUMERIC_EXTRAS = {
               "faulty_ports"),
     "ptpcheck": ("mean_path_delay", "steps_removed", "gm_present"),
     "ntpd-rs": ("sources", "min_uncertainty", "delay", "root_delay", "root_dispersion", "stratum"),
+    "statime": ("sources", "min_uncertainty", "delay", "root_delay", "root_dispersion", "stratum"),
     "gpsd": ("precision", "qerr"),
     "phc": ("read_window", "whole_seconds"),
     "timecard": ("read_window", "whole_seconds", "gnss_sync", "fw_offset", "fw_drift"),

@@ -1902,10 +1902,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("watch", help="log the local chrony, ntpd/NTPsec, ntpd-rs, ptp4l, ptpcheck, gpsd, a PHC, "
                        "an OCP Time Card, ClockBound or fbclock (no log files needed)")
-    s.add_argument("daemon", choices=("chrony", "ntpd", "ntpd-rs", "ptp4l", "ptpcheck", "gpsd", "phc", "timecard",
-                                      "clockbound", "fbclock"),
+    s.add_argument("daemon", choices=("chrony", "ntpd", "ntpd-rs", "statime", "ptp4l", "ptpcheck", "gpsd", "phc",
+                                      "timecard", "clockbound", "fbclock"),
                    help="chrony (chronyc), ntpd/NTPsec (ntpq), ntpd-rs (ntp-ctl, or --command-override URL of "
-                        "its metrics exporter), ptp4l (linuxptp pmc, every port's state), ptpcheck (facebook/time), "
+                        "its metrics exporter), statime (ntpd-rs from 2.0: statime status, or --command-override URL of statime-metrics), ptp4l (linuxptp pmc, every port's state), ptpcheck (facebook/time), "
                         "gpsd (PPS; --command-override host:port), phc (PHC - system clock; --command-override "
                         "'/dev/ptp1 [TAI-UTC]'), timecard (OCP Time Card; --command-override "
                         "/sys/class/timecard/ocp1), clockbound (libclockbound) or fbclock (ptpcheck fbclock)")

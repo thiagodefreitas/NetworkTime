@@ -59,20 +59,32 @@ or of the serial time (TOFF) when the receiver has no PPS, with gpsd's `precisio
 receiver's `qErr` when reported. See [Research data](research-data.md) for recorded `gpspipe -w`
 logs.
 
-## ntpd-rs
+## ntpd-rs and Statime
 
 ```bash
-ntpstats watch ntpd-rs -i 16 -o ntpd-rs.csv                     # runs: ntp-ctl -f prometheus status
+ntpstats watch ntpd-rs -i 16 -o ntpd-rs.csv                     # ntpd-rs 1.x: ntp-ctl -f prometheus status
 ntpstats watch ntpd-rs --command-override http://127.0.0.1:9975/metrics   # or its metrics exporter
+ntpstats watch statime -i 16 -o statime.csv                     # Statime (ntpd-rs 2.0): statime status -f prometheus
+ntpstats watch statime --command-override http://127.0.0.1:9975/metrics   # or statime-metrics
 ```
 
 ntpd-rs 1.x exports `ntp_source_offset_seconds` (source − local, the ntpstats convention),
 `ntp_source_uncertainty_seconds` and `ntp_source_delay_seconds` for every source. Each sample's
 offset is the inverse-variance mean over the sources, and the log keeps the number of sources,
 the best source's uncertainty and delay, and the system root delay, root dispersion and stratum.
-The 2.0 pre-releases (July 2026) reworked ntpd-rs internals and no longer export per-source
-offsets; `watch` says so instead of logging nothing. For those, analyse a packet capture (NTP,
-NTP over PTP or CSPTP, see [PTP captures](ptp.md)).
+
+**ntpd-rs is becoming Statime.** The Trifecta Tech Foundation announced on 17 November 2026 that
+ntpd-rs is renamed Statime from 2.0, with PTP joining NTP and NTS in one daemon: the binaries
+`ntp-ctl`, `ntp-daemon` and `ntp-metrics-exporter` become `statime`, `statime-daemon` and
+`statime-metrics`, the configuration moves to `/etc/statime/statime.toml`, and Ubuntu plans to ship
+it by default in 27.04. The 2.0 pre-releases removed the `ntp_source_offset_seconds`,
+`_delay_seconds` and `_uncertainty_seconds` metrics (September 2026), and their observability is
+still incomplete. Per-link replacements, `statime_link_offset_seconds` and
+`statime_link_delay_seconds`, are on an unmerged branch of December 2026. `watch statime` reads
+those and the `ntp_*` names alike; as Statime exports no per-link uncertainty, its sample is the
+median of the links' offsets. When neither name set carries offsets, as with the current alphas,
+`watch` says so instead of logging nothing; analyse a packet capture meanwhile (NTP, NTP over PTP or
+CSPTP, see [PTP captures](ptp.md)). The metric names will be checked again against the 2.0 release.
 
 ## Windows (w32tm)
 

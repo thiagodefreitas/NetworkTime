@@ -75,7 +75,7 @@ def test_ntpdrs_combination():
 def test_ntpdrs_20_without_offsets_is_explained():
     with pytest.raises(SourceError, match="2.0"):
         parse_ntpdrs_metrics(NTPDRS_20)
-    with pytest.raises(SourceError, match="no ntpd-rs metrics"):
+    with pytest.raises(SourceError, match="no ntpd-rs or Statime metrics"):
         parse_ntpdrs_metrics("# nothing\n")
 
 
@@ -109,3 +109,56 @@ def test_watch_ntpdrs_writes_a_loadable_log(tmp_path):
     LocalWatch("ntpd-rs", interval=0.01, out_path=str(out), count=3, cmd=[sys.executable, str(script)]).run()
     (s,) = load(str(out))
     assert len(s) == 3 and s.extra["sources"][0] == 3
+
+
+# Statime is the new name of ntpd-rs from 2.0 (Trifecta Tech Foundation, 17 November 2026). The layout below
+# follows its unmerged update-metrics branch (statime_link_* with labels id, name, type, network_address; a
+# _seconds suffix for unit-bearing metrics; no per-link uncertainty); the names may change before 2.0.
+STATIME = """# TYPE statime_uptime gauge
+statime_uptime{version="2.0.0-alpha.20261204"} 1234.0
+# TYPE statime_root_delay_seconds gauge
+statime_root_delay_seconds 0.0042
+# TYPE statime_ntp_stratum gauge
+statime_ntp_stratum 3
+# TYPE statime_link_offset_seconds gauge
+statime_link_offset_seconds{id="1",name="time.example.org",type="ntp",network_address="192.0.2.1:123"} 0.0003
+statime_link_offset_seconds{id="2",name="time.example.net",type="ntp",network_address="192.0.2.2:123"} 0.0001
+statime_link_offset_seconds{id="3",name="nts.example.com",type="nts",network_address="192.0.2.3:123"} -0.0002
+# TYPE statime_link_delay_seconds gauge
+statime_link_delay_seconds{id="1",name="time.example.org",type="ntp",network_address="192.0.2.1:123"} 0.020
+statime_link_delay_seconds{id="2",name="time.example.net",type="ntp",network_address="192.0.2.2:123"} 0.008
+statime_link_delay_seconds{id="3",name="nts.example.com",type="nts",network_address="192.0.2.3:123"} 0.030
+# TYPE statime_spawner_links gauge
+statime_spawner_links{spawner="pool"} 3
+"""
+
+
+def test_statime_link_metrics():
+    d = parse_ntpdrs_metrics(STATIME)
+    assert d["flavour"] == "statime" and d["sources"] == 3
+    assert d["offset"] == pytest.approx(0.0001)  # no uncertainty: the median of the links
+    assert d["delay"] == pytest.approx(0.008) and d["min_uncertainty"] != d["min_uncertainty"]  # NaN
+    assert d["root_delay"] == pytest.approx(0.0042) and d["stratum"] == 3
+
+
+def test_statime_alpha_without_links_is_explained():
+    alpha = "# TYPE ntp_uptime gauge\nntp_uptime{version=\"2.0.0-alpha.20261204\"} 10\n" \
+            "# TYPE statime_uptime gauge\nstatime_uptime 10\n"
+    with pytest.raises(SourceError, match="Statime"):
+        parse_ntpdrs_metrics(alpha)
+
+
+def test_statime_watch_and_ntpctl_hint(monkeypatch):
+    from ntpstats import sources
+
+    calls = []
+    monkeypatch.setattr(sources, "_run", lambda cmd: calls.append(list(cmd)) or STATIME)
+    d = sources.sample_statime()
+    assert calls[0] == ["statime", "status", "-f", "prometheus"] and d["sources"] == 3 and "time" in d
+    assert sources.SAMPLERS["statime"] == "sample_statime"
+
+    def missing(cmd):
+        raise SourceError("ntp-ctl not found")
+    monkeypatch.setattr(sources, "_run", missing)
+    with pytest.raises(SourceError, match="watch statime"):
+        sources.sample_ntpdrs()

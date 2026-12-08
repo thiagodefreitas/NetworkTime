@@ -1,7 +1,7 @@
 # ntpstats — NetworkTime analysis toolkit
 
 **Validate, evaluate and study network time synchronisation.** `ntpstats` reads what time
-systems already produce: logs of **ntpd, NTPsec, chrony, ntpd-rs, linuxptp and gpsd**, packet captures of
+systems already produce: logs of **ntpd, NTPsec, chrony, ntpd-rs/Statime, linuxptp and gpsd**, packet captures of
 **NTP and PTP**, GNSS time-transfer and laboratory files, and the results of network simulators.
 From them it computes the statistics used in timing research and telecom standards, each with a
 stated uncertainty:
@@ -60,7 +60,7 @@ are as valuable as code. Look for issues labelled
     exchanges, NTP over PTP (RFC 10030, with transparent-clock corrections), CSPTP
     (client-server PTP) and **PTP flows** (one-/two-step, E2E/P2P, UDP or Ethernet) are
     measured from the capture host's clock;
-  - **live**: chrony, ntpd/NTPsec, ntpd-rs (`ntp-ctl`), linuxptp (`pmc`, every port of a
+  - **live**: chrony, ntpd/NTPsec, ntpd-rs (`ntp-ctl`) and Statime, its 2.0 successor, linuxptp (`pmc`, every port of a
     boundary clock) and facebook/time `ptpcheck`; any **PTP hardware clock** against the system
     clock (the kernel's `PTP_SYS_OFFSET_EXTENDED`, as phc2sys reads it) and the **OCP Time Card**;
     **AWS ClockBound** and **Meta fbclock** windows; Windows `w32tm /stripchart`; Prometheus range
