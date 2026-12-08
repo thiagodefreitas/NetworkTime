@@ -515,6 +515,26 @@ def api_simulate(body):
     return [STORE.describe(STORE.add(meas))]
 
 
+def api_health(sid, params):
+    """One dataset against a target, as the fleet view assesses a host (whole selected range)."""
+    from ..fleet import Thresholds, assess
+
+    s = _prepare(sid, params)
+    target = _q(params, "target", 1e-3, float)
+    r = assess(s, Thresholds(max_offset=target, max_bound=target, window=None), host=s.name)
+    off = np.abs(np.asarray(s.offset, dtype=float))
+    off = off[np.isfinite(off)]
+    out = {k: r.get(k) for k in ("verdict", "usage", "worst", "reasons", "offset_max_abs", "jitter", "bound_max",
+                                 "samples")}
+    out["target"] = target
+    out["offset_p95_abs"] = float(np.percentile(off, 95)) if off.size else None
+    d = np.asarray(s.extra.get("delay", []), dtype=float)
+    d = d[np.isfinite(d)] if d.size else d
+    out["delay_median"] = float(np.median(d)) if d.size else None
+    out["delay_floor"] = float(np.min(d)) if d.size else None
+    return out
+
+
 def _fleet_thresholds(params):
     from ..fleet import Thresholds
     from ..timeerror import _value
@@ -706,7 +726,7 @@ _GET_ROUTES = {
     "noise": lambda sid, p: api_noise(sid, p), "spectrum": lambda sid, p: api_spectrum(sid, p),
     "holdover": lambda sid, p: api_holdover(sid, p), "dynamic": lambda sid, p: api_dynamic(sid, p),
     "audit": lambda sid, p: api_audit(sid, p), "trace": lambda sid, p: api_trace(sid, p),
-    "compare": lambda sid, p: api_compare(sid, p),
+    "compare": lambda sid, p: api_compare(sid, p), "health": lambda sid, p: api_health(sid, p),
 }
 
 

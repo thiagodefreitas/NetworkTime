@@ -32,7 +32,7 @@ def ui():
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     kw = {}
-    exe = glob.glob("/opt/pw-browsers/chromium-*/chrome-linux/chrome")
+    exe = glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")
     if exe:
         kw["executable_path"] = exe[0]
     with sync_api.sync_playwright() as p:
@@ -141,4 +141,14 @@ def test_column_mapping_dialog(ui, tmp_path):
     ui.click("#colmap button[value=load]")
     ui.wait_for_function(f"document.querySelectorAll('#datasets li').length === {n + 1}", timeout=20000)
     assert "instrument.csv" in ui.text_content("#datasets")
+    assert not ui.errors, ui.errors
+
+
+def test_overview_health_strip(ui):
+    ui.goto(ui.base + "#/analyze/overview")
+    ui.wait_for_selector("#ov-health:not([hidden])", timeout=20000)
+    ui.select_option("#ov-target", "0.1")
+    ui.wait_for_function("document.querySelector('#ov-verdict').textContent !== '–'", timeout=20000)
+    assert "max |offset|" in ui.text_content("#ov-health-text")
+    assert ui.evaluate("localStorage.getItem('ntpstats.target')") == "0.1"
     assert not ui.errors, ui.errors

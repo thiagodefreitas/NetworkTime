@@ -10,6 +10,7 @@
   --text: #14171c;
   --muted: #646b78;
   --accent: #2563eb;
+  --on-accent: #fff;
   --accent-soft: #2563eb17;
   --good: #15803d;
   --warn: #b45309;
@@ -26,7 +27,7 @@
   :root:not([data-theme="light"]) {
     color-scheme: dark;
     --bg: #0d1015; --panel: #151920; --panel-2: #1b2028; --border: #252b35;
-    --text: #e5e8ed; --muted: #8b93a2; --accent: #60a5fa; --accent-soft: #60a5fa1f;
+    --text: #e5e8ed; --muted: #8b93a2; --accent: #60a5fa; --accent-soft: #60a5fa1f; --on-accent: #0b1220;
     --good: #4ade80; --warn: #fbbf24; --bad: #f87171;
     --grid: #ffffff10; --axis: #8b93a2; --shadow: 0 1px 2px #0006, 0 4px 18px #0003;
   }
@@ -34,7 +35,7 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #0d1015; --panel: #151920; --panel-2: #1b2028; --border: #252b35;
-  --text: #e5e8ed; --muted: #8b93a2; --accent: #60a5fa; --accent-soft: #60a5fa1f;
+  --text: #e5e8ed; --muted: #8b93a2; --accent: #60a5fa; --accent-soft: #60a5fa1f; --on-accent: #0b1220;
   --good: #4ade80; --warn: #fbbf24; --bad: #f87171;
   --grid: #ffffff10; --axis: #8b93a2; --shadow: 0 1px 2px #0006, 0 4px 18px #0003;
 }
@@ -87,7 +88,7 @@ svg use { pointer-events: none; }
 }
 .btn { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: background .12s, border-color .12s; white-space: nowrap; }
 .btn:hover { border-color: var(--accent); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn.primary:hover { filter: brightness(1.08); }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 .btn.small { padding: 2px 9px; min-height: 26px; font-size: 12.5px; }
@@ -131,7 +132,7 @@ body.noside .sidebar { visibility: hidden; padding: 0; border: 0; }
 .datasets input { grid-row: span 2; accent-color: var(--accent); }
 .datasets .nm { overflow: hidden; min-width: 0; }
 .datasets .nm b { display: block; font-weight: 560; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
-.datasets .nm small { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.datasets .nm small { display: block; color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .datasets .spark { grid-column: 2 / 4; width: 100%; height: 20px; display: block; }
 .datasets .x { opacity: 0; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; line-height: 1; }
 .datasets li:hover .x, .datasets li:focus-within .x { opacity: 1; }
@@ -159,7 +160,7 @@ main { overflow: auto; min-width: 0; padding: 0 20px 28px; }
   font: inherit; font-size: 12.5px; border-radius: 999px; padding: 2px 10px; cursor: pointer;
   border: 1px solid var(--border); background: var(--panel); color: var(--muted);
 }
-.chips button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chips button.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .busy { width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -319,3 +320,11 @@ dialog.colmap { width: min(760px, 94vw); }
 .usebar.over i { background: var(--bad); }
 table.fleet td.nm { white-space: normal; min-width: 180px; }
 table.fleet .why { display: block; color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+
+/* overview health strip */
+.health { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--border); border-left-width: 4px; border-radius: var(--radius); background: var(--panel); padding: 9px 14px; margin-bottom: 12px; box-shadow: var(--shadow); }
+.health.ok { border-left-color: var(--good); }
+.health.fail { border-left-color: var(--bad); }
+.health.unchecked { border-left-color: var(--border); }
+.health-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; font-size: 13px; }
+#ov-health-text { color: var(--muted); font-variant-numeric: tabular-nums; }

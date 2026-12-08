@@ -79,3 +79,10 @@ def test_estimators_bench_with_a_trace_and_chain(ids):
     assert st == 200 and c["verdict"]["passed"] and len(c["te"]) == 2 and len(c["datasets"]) == 2
     st, err = call("POST", "/api/chain", {"hops": 200, "duration": 3600})
     assert st == 400 and "too large" in err["error"]
+
+
+def test_health_endpoint(ids):
+    st, h = call("GET", f"/api/health/{ids[0]}?target=1")
+    assert st == 200 and h["verdict"] == "ok" and h["target"] == 1.0 and h["offset_p95_abs"] <= h["offset_max_abs"]
+    st, h = call("GET", f"/api/health/{ids[0]}?target=1e-12")
+    assert h["verdict"] == "fail" and h["usage"] > 1

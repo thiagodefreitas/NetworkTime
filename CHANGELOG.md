@@ -14,6 +14,25 @@ uploads to PyPI.
 
 ## [Unreleased]
 
+### Added
+- **Statime**, the new name of ntpd-rs from 2.0 (Trifecta Tech Foundation, 17 November 2026):
+  `watch statime` runs `statime status -f prometheus` or reads `statime-metrics`. The metrics reader
+  takes the `statime_link_*` names of Statime's unmerged `update-metrics` branch as well as ntpd-rs
+  1.x's `ntp_source_*`, and says so when a 2.0 pre-release exports no per-link offsets; `watch
+  ntpd-rs` points to `watch statime` when `ntp-ctl` is missing.
+- Web UI, Overview: a health strip with a verdict against an accuracy target you choose (100 µs to
+  100 ms, remembered in the browser), the nearest limit and its usage, and cards for the error bound
+  and the round-trip delay when the log has delays (`/api/health`, the fleet view's assessment).
+- Grafana dashboard: a fleet section on top (sources, sources over an error-bound `limit` in the last
+  hour, stale sources, worst bound, and a table of every host and source ranked by worst bound) and
+  a `Host` variable for Prometheus instances.
+
+### Fixed
+- Web UI: the dataset list kept the file name and cut off the sample count; dark-mode primary
+  buttons had white text on light blue (contrast about 2.5:1).
+- The monitoring docs said the dashboard's PromQL is checked to parse; the tests check metric names
+  and, now, that expressions are well formed, without a PromQL parser.
+
 ## [3.9.0] - 2026-11-03
 
 Closed loops as the daemons run them: poll adaptation and chrony's discipline in the bench, plus

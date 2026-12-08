@@ -241,7 +241,7 @@ function renderDatasetList() {
     li.tabIndex = 0;
     li.innerHTML = `
       <input type="checkbox" title="Overlay with the active dataset" ${state.compare.has(d.id) || d.id === state.active ? "checked" : ""} ${d.id === state.active ? "disabled" : ""} aria-label="overlay">
-      <span class="nm" title="${esc(d.name)}"><b>${esc(shortName(d))}</b><small>${esc(fileOf(d))} · ${d.samples.toLocaleString()} pts${d.live ? " · live" : ""}</small></span>
+      <span class="nm" title="${esc(d.name)}"><b>${esc(shortName(d))}</b><small>${d.samples.toLocaleString()} pts${d.live ? " · live" : ""} · ${esc(fileOf(d))}</small></span>
       <button class="x" title="Remove" aria-label="Remove">×</button>
       ${sparkSvg(d.spark, state.colors[d.id])}`;
     li.addEventListener("click", (e) => { if (!e.target.matches("input,button")) selectDataset(d.id); });
@@ -455,16 +455,40 @@ async function render() {
 }
 
 // ----- Analyze ---------------------------------------------------------------
+function overviewTarget() {
+  try { return localStorage.getItem("ntpstats.target") || "0.001"; } catch { return "0.001"; }
+}
+function renderHealth(h) {
+  const box = $("#ov-health");
+  box.hidden = !!h.__error;
+  if (h.__error) return;
+  const v = h.verdict === "ok" ? "ok" : h.verdict === "fail" ? "fail" : "unchecked";
+  $("#ov-verdict").className = `vb ${v}`;
+  $("#ov-verdict").textContent = v === "ok" ? "within target" : v === "fail" ? "over target" : "unchecked";
+  box.className = `health ${v}`;
+  const x = (u) => (u >= 2 ? `${u.toPrecision(2)}×` : `${Math.round(100 * u)} %`);
+  const parts = [`max |offset| ${fmtSec(h.offset_max_abs)}`, `p95 ${fmtSec(h.offset_p95_abs)}`];
+  if (h.bound_max != null) parts.push(`error bound up to ${fmtSec(h.bound_max)}`);
+  if (h.usage != null) parts.push(`nearest limit: ${h.worst} at ${x(h.usage)} of ±${fmtSec(h.target)}`);
+  $("#ov-health-text").textContent = parts.join(" · ");
+}
+
 async function renderOverview(fresh) {
   const id = state.active;
-  const [series, stab, te, ev] = await Promise.all([
+  $("#ov-target").value = overviewTarget();
+  const [series, stab, te, ev, health] = await Promise.all([
     api(`/api/series/${id}?${params({ max_points: 1200 })}`),
     tryApi(`/api/stability/${id}?${params({ kinds: "oadev", ci: 0 })}`),
     tryApi(`/api/timeerror/${id}?${params()}`),
     tryApi(`/api/events/${id}?${params()}`),
+    tryApi(`/api/health/${id}?${params({ target: overviewTarget() })}`),
   ]);
   if (!fresh()) return;
+  renderHealth(health);
   const s = series.summary, p = s.percentiles || {};
+  const extraCards = [];
+  if (!health.__error && health.bound_max != null) extraCards.push(card("Error bound", fmtSec(health.bound_max), "max of |offset| + delay/2 + root terms", health.bound_max > health.target ? "fail" : "pass"));
+  if (!health.__error && health.delay_median != null) extraCards.push(card("Round-trip delay", fmtSec(health.delay_median), `median · floor ${fmtSec(health.delay_floor)}`));
   $("#cards").innerHTML = [
     card("Samples", s.samples.toLocaleString(), `${fmtDur(s.span_s)} · Δt ${fmtDur(s.median_interval_s)}`),
     card("Mean offset", fmtSec(s.mean), `median ${fmtSec(p.p50)}`),
@@ -474,6 +498,7 @@ async function renderOverview(fresh) {
     card("Detrended RMS", fmtSec(s.residual_rms), `${s.outliers_5mad ?? 0} outliers > 5 MAD`),
     card("Regular sampling", `${Math.round((s.regularity ?? 1) * 100)} %`, `${s.gaps ?? 0} gaps, longest ${fmtDur(s.longest_gap_s)}`),
     card("Events", ev.__error ? "–" : String(ev.events.length), ev.__error ? "" : Object.entries(ev.summary || {}).map(([k, n]) => `${n} ${k.replace(/_/g, " ")}`).join(", ") || "none detected"),
+    ...extraCards,
   ].join("");
   $("#ov-offset-panel").hidden = false;
   makeChart("ov", $("#chart-ov"), {
@@ -1202,6 +1227,10 @@ function init() {
   for (const id of ["detrend", "outliers", "overlay", "aux", "taus", "ci", "slopes", "bins", "dyn", "noisefit", "sp-kind", "sp-method", "sp-carrier", "ho-horizon", "ho-limits", "ho-model", "ho-source",
     "ref-select", "hat-method", "te-lpf", "te-win", "au-limit", "au-window", "au-ref", "au-asym",
     "fl-offset", "fl-jitter", "fl-bound", "fl-age", "fl-window", "fl-mask"]) $(`#${id}`).addEventListener("change", render);
+  $("#ov-target").addEventListener("change", (e) => {
+    try { localStorage.setItem("ntpstats.target", e.target.value); } catch { /* storage may be unavailable */ }
+    render();
+  });
   $("#fl-rules").addEventListener("click", () => download(`/api/fleet/rules.yml?${fleetQuery()}`));
   $("#mask-chip").addEventListener("click", () => { state.mask = null; $("#mask-label").textContent = "Mask…"; render(); });
   $("#mask-input").addEventListener("change", async (e) => {

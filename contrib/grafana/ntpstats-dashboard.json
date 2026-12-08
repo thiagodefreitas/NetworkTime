@@ -7,10 +7,10 @@
     "time",
     "ntpstats"
   ],
-  "description": "Offsets, error bounds and rolling stability from ntpstats monitor/watch (https://github.com/thiagodefreitas/NetworkTime).",
+  "description": "Fleet overview and per-source offsets, error bounds and rolling stability from ntpstats monitor/watch (https://github.com/thiagodefreitas/NetworkTime).",
   "editable": true,
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "1m",
   "timezone": "utc",
   "time": {
@@ -28,18 +28,18 @@
         "hide": 0
       },
       {
-        "name": "source",
-        "label": "Source",
+        "name": "instance",
+        "label": "Host",
         "type": "query",
         "datasource": {
           "type": "prometheus",
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(ntpstats_offset_seconds, source)",
-          "refId": "sources"
+          "query": "label_values(ntpstats_offset_seconds, instance)",
+          "refId": "instances"
         },
-        "definition": "label_values(ntpstats_offset_seconds, source)",
+        "definition": "label_values(ntpstats_offset_seconds, instance)",
         "multi": true,
         "includeAll": true,
         "current": {
@@ -48,6 +48,40 @@
         },
         "refresh": 2,
         "sort": 1
+      },
+      {
+        "name": "source",
+        "label": "Source",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(ntpstats_offset_seconds{instance=~\"$instance\"}, source)",
+          "refId": "sources"
+        },
+        "definition": "label_values(ntpstats_offset_seconds{instance=~\"$instance\"}, source)",
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "refresh": 2,
+        "sort": 1
+      },
+      {
+        "name": "limit",
+        "label": "Error-bound limit (s)",
+        "type": "textbox",
+        "query": "0.001",
+        "current": {
+          "text": "0.001",
+          "value": "0.001"
+        },
+        "hide": 0,
+        "description": "The limit the fleet panels count against; ntpstats fleet --rules writes alert rules for the same value."
       }
     ]
   },
@@ -56,23 +90,46 @@
   },
   "panels": [
     {
-      "id": 1,
+      "id": 100,
+      "type": "row",
+      "title": "Fleet: every host and source against the limit",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 101,
       "type": "stat",
-      "title": "Offset now",
-      "description": "Last offset, reference minus local.",
+      "title": "Sources",
+      "description": "Sources reporting, over the selected hosts.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "x": 0,
-        "y": 0,
+        "y": 1,
         "w": 6,
         "h": 4
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0
         },
         "overrides": []
       },
@@ -83,8 +140,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "ntpstats_offset_seconds{source=~\"$source\"}",
-          "legendFormat": "{{source}}"
+          "expr": "count(ntpstats_offset_seconds{instance=~\"$instance\",source=~\"$source\"})",
+          "instant": true
         }
       ],
       "options": {
@@ -95,23 +152,141 @@
           "fields": "",
           "values": false
         },
-        "colorMode": "value",
-        "graphMode": "area",
-        "textMode": "auto"
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value"
       }
     },
     {
-      "id": 2,
+      "id": 102,
       "type": "stat",
-      "title": "Offset bound now",
-      "description": "|offset| + delay/2 + root delay/2 + root dispersion: how far the local clock can be from the source's reference.",
+      "title": "Over the limit (1 h)",
+      "description": "Sources whose error bound exceeded $limit s in the last hour.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "x": 6,
-        "y": 0,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "count(max_over_time(ntpstats_offset_bound_seconds{instance=~\"$instance\",source=~\"$source\"}[1h]) > $limit) or vector(0)",
+          "instant": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 103,
+      "type": "stat",
+      "title": "Stale (> 10 min)",
+      "description": "Sources with no sample for ten minutes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "count(time() - ntpstats_last_sample_timestamp_seconds{instance=~\"$instance\",source=~\"$source\"} > 600) or vector(0)",
+          "instant": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 104,
+      "type": "stat",
+      "title": "Worst error bound (1 h)",
+      "description": "The largest |offset| + delay/2 + root delay/2 + root dispersion of any source in the last hour.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 1,
         "w": 6,
         "h": 4
       },
@@ -145,8 +320,297 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "ntpstats_offset_bound_seconds{source=~\"$source\"}",
-          "legendFormat": "{{source}}"
+          "expr": "max(max_over_time(ntpstats_offset_bound_seconds{instance=~\"$instance\",source=~\"$source\"}[1h]))",
+          "instant": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 105,
+      "type": "table",
+      "title": "Hosts by worst error bound (1 h)",
+      "description": "Ranked like ntpstats fleet: the worst error bound, |offset| and offset standard deviation of each source over the last hour.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (instance, source) (max_over_time(ntpstats_offset_bound_seconds{instance=~\"$instance\",source=~\"$source\"}[1h]))",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (instance, source) (max_over_time(abs(ntpstats_offset_seconds{instance=~\"$instance\",source=~\"$source\"})[1h:]))",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (instance, source) (ntpstats_offset_stddev_seconds{instance=~\"$instance\",source=~\"$source\"})",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (instance, source) (time() - ntpstats_last_sample_timestamp_seconds{instance=~\"$instance\",source=~\"$source\"})",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "instance": "Host",
+              "source": "Source",
+              "Value #A": "Worst bound",
+              "Value #B": "Worst |offset|",
+              "Value #C": "Offset std dev",
+              "Value #D": "Since last sample"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Worst bound",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Worst bound"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 0.0001
+                    },
+                    {
+                      "color": "red",
+                      "value": 0.001
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Since last sample"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "text",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 600
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 106,
+      "type": "row",
+      "title": "Per source",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Offset now",
+      "description": "Last offset, reference minus local.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "ntpstats_offset_seconds{instance=~\"$instance\",source=~\"$source\"}",
+          "legendFormat": "{{instance}} {{source}}"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Offset bound now",
+      "description": "|offset| + delay/2 + root delay/2 + root dispersion: how far the local clock can be from the source's reference.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 15,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.0001
+              },
+              {
+                "color": "red",
+                "value": 0.001
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "ntpstats_offset_bound_seconds{instance=~\"$instance\",source=~\"$source\"}",
+          "legendFormat": "{{instance}} {{source}}"
         }
       ],
       "options": {
@@ -173,7 +637,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 0,
+        "y": 15,
         "w": 6,
         "h": 4
       },
@@ -203,8 +667,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "time() - ntpstats_last_sample_timestamp_seconds{source=~\"$source\"}",
-          "legendFormat": "{{source}}"
+          "expr": "time() - ntpstats_last_sample_timestamp_seconds{instance=~\"$instance\",source=~\"$source\"}",
+          "legendFormat": "{{instance}} {{source}}"
         }
       ],
       "options": {
@@ -231,7 +695,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 0,
+        "y": 15,
         "w": 6,
         "h": 4
       },
@@ -263,8 +727,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "ntpstats_authenticated{source=~\"$source\"}",
-          "legendFormat": "{{source}}"
+          "expr": "ntpstats_authenticated{instance=~\"$instance\",source=~\"$source\"}",
+          "legendFormat": "{{instance}} {{source}}"
         }
       ],
       "options": {
@@ -291,7 +755,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 4,
+        "y": 19,
         "w": 12,
         "h": 8
       },
@@ -314,8 +778,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "ntpstats_offset_seconds{source=~\"$source\"}",
-          "legendFormat": "{{source}}"
+          "expr": "ntpstats_offset_seconds{instance=~\"$instance\",source=~\"$source\"}",
+          "legendFormat": "{{instance}} {{source}}"
         }
       ],
       "options": {
@@ -344,7 +808,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 4,
+        "y": 19,
         "w": 12,
         "h": 8
       },
@@ -367,8 +831,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "ntpstats_offset_bound_seconds{source=~\"$source\"}",
-          "legendFormat": "{{source}}"
+          "expr": "ntpstats_offset_bound_seconds{instance=~\"$instance\",source=~\"$source\"}",
+          "legendFormat": "{{instance}} {{source}}"
         }
       ],
       "options": {
@@ -397,7 +861,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 12,
+        "y": 27,
         "w": 12,
         "h": 8
       },
@@ -420,8 +884,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "ntpstats_delay_seconds{source=~\"$source\"}",
-          "legendFormat": "{{source}}"
+          "expr": "ntpstats_delay_seconds{instance=~\"$instance\",source=~\"$source\"}",
+          "legendFormat": "{{instance}} {{source}}"
         }
       ],
       "options": {
@@ -450,7 +914,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 12,
+        "y": 27,
         "w": 12,
         "h": 8
       },
@@ -473,7 +937,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "ntpstats_tdev_seconds{source=~\"$source\"}",
+          "expr": "ntpstats_tdev_seconds{instance=~\"$instance\",source=~\"$source\"}",
           "legendFormat": "{{source}} τ={{tau}}s"
         }
       ],
@@ -503,7 +967,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 35,
         "w": 12,
         "h": 8
       },
@@ -526,8 +990,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "ntpstats_offset_stddev_seconds{source=~\"$source\"}",
-          "legendFormat": "{{source}}"
+          "expr": "ntpstats_offset_stddev_seconds{instance=~\"$instance\",source=~\"$source\"}",
+          "legendFormat": "{{instance}} {{source}}"
         }
       ],
       "options": {
@@ -556,7 +1020,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 20,
+        "y": 35,
         "w": 12,
         "h": 8
       },
@@ -579,7 +1043,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "ntpstats_root_delay_seconds{source=~\"$source\"}",
+          "expr": "ntpstats_root_delay_seconds{instance=~\"$instance\",source=~\"$source\"}",
           "legendFormat": "{{source}} root delay"
         },
         {
@@ -588,7 +1052,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "ntpstats_root_dispersion_seconds{source=~\"$source\"}",
+          "expr": "ntpstats_root_dispersion_seconds{instance=~\"$instance\",source=~\"$source\"}",
           "legendFormat": "{{source}} root dispersion"
         }
       ],
@@ -618,7 +1082,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 43,
         "w": 12,
         "h": 8
       },
@@ -641,7 +1105,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "rate(ntpstats_samples_total{source=~\"$source\"}[15m]) * 60",
+          "expr": "rate(ntpstats_samples_total{instance=~\"$instance\",source=~\"$source\"}[15m]) * 60",
           "legendFormat": "{{source}} samples/min"
         },
         {
@@ -650,7 +1114,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "rate(ntpstats_errors_total{source=~\"$source\"}[15m]) * 60",
+          "expr": "rate(ntpstats_errors_total{instance=~\"$instance\",source=~\"$source\"}[15m]) * 60",
           "legendFormat": "{{source}} {{kind}} errors/min"
         }
       ],
@@ -680,7 +1144,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 28,
+        "y": 43,
         "w": 12,
         "h": 8
       },
@@ -703,7 +1167,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "ntpstats_stratum{source=~\"$source\"}",
+          "expr": "ntpstats_stratum{instance=~\"$instance\",source=~\"$source\"}",
           "legendFormat": "{{source}} stratum"
         },
         {
@@ -712,7 +1176,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "ntpstats_frequency_ppm{source=~\"$source\"}",
+          "expr": "ntpstats_frequency_ppm{instance=~\"$instance\",source=~\"$source\"}",
           "legendFormat": "{{source}} frequency ppm"
         }
       ],

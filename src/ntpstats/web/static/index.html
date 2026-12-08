@@ -112,6 +112,14 @@
           <a href="#/lab/chain" class="tile"><b>PTP chain</b><span>boundary clocks against a time-error budget</span></a>
         </div>
       </div>
+      <div id="ov-health" class="health" hidden>
+        <div class="health-main"><span id="ov-verdict" class="vb">–</span><span id="ov-health-text"></span></div>
+        <label title="The accuracy this clock must keep; the verdict checks |offset| and the error bound against it">Target ±
+          <select id="ov-target">
+            <option value="0.0001">100 µs</option><option value="0.001" selected>1 ms</option>
+            <option value="0.01">10 ms</option><option value="0.1">100 ms</option>
+          </select></label>
+      </div>
       <div id="cards" class="cards"></div>
       <div class="grid2">
         <div class="panel" id="ov-offset-panel" hidden><div class="panel-head"><h3>Offset</h3></div><div class="chart short" id="chart-ov"></div></div>

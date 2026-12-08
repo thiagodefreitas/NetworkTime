@@ -30,7 +30,7 @@ def page():
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     kw = {}
-    exe = glob.glob("/opt/pw-browsers/chromium-*/chrome-linux/chrome")
+    exe = glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")
     if exe:
         kw["executable_path"] = exe[0]
     proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")

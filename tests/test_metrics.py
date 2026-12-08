@@ -118,3 +118,31 @@ def test_dashboard_and_rules_only_use_exported_metrics():
     used = set(re.findall(r"\bntpstats_[a-z_]+", " ".join(exprs) + rules))
     assert used and used <= _exported_names(), used - _exported_names()
     assert {p["title"] for p in dash["panels"]} >= {"Offset", "Offset bound", "TDEV (rolling)"}
+
+
+PROMQL_FUNCS = {"abs", "count", "max", "min", "sum", "avg", "rate", "increase", "time", "vector", "max_over_time",
+                "min_over_time", "avg_over_time", "sort_desc", "sort", "label_values", "by", "on", "and", "or",
+                "unless", "humanizeDuration"}
+
+
+def test_dashboard_expressions_are_well_formed():
+    """Not a PromQL parser: balanced brackets, known functions, and the variables the dashboard defines."""
+    dash = json.load(open(os.path.join(ROOT, "contrib", "grafana", "ntpstats-dashboard.json")))
+    variables = {v["name"] for v in dash["templating"]["list"]}
+    assert {"instance", "source", "limit"} <= variables
+    exprs = [t["expr"] for p in dash["panels"] for t in p.get("targets", [])]
+    rules = open(os.path.join(ROOT, "contrib", "prometheus", "ntpstats-rules.yml")).read()
+    exprs += re.findall(r"expr: (.+)", rules)
+    for e in exprs:
+        stack = []
+        for ch in re.sub(r'"[^"]*"', '""', e):
+            if ch in "([{":
+                stack.append(ch)
+            elif ch in ")]}":
+                assert stack and "([{"[")]}".index(ch)] == stack.pop(), e
+        assert not stack, e
+        calls = set(re.findall(r"\b([a-z_]+)\s*\(", re.sub(r'"[^"]*"', '""', e)))
+        assert calls <= PROMQL_FUNCS, (e, calls - PROMQL_FUNCS)
+        assert set(re.findall(r"\$(\w+)", e)) <= variables | {"__all"}, e
+    titles = [p["title"] for p in dash["panels"]]
+    assert "Hosts by worst error bound (1 h)" in titles and titles.index("Fleet: every host and source against the limit") == 0

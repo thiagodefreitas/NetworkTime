@@ -37,7 +37,10 @@ All carry a `source` label (server name, or `chrony`/`ntpd`).
 The repository's [`contrib/`](https://github.com/thiagodefreitas/NetworkTime/tree/master/contrib)
 directory has:
 
-- `grafana/ntpstats-dashboard.json`: a Grafana dashboard. It shows current offset and bound,
+- `grafana/ntpstats-dashboard.json`: a Grafana dashboard. A fleet section on top counts the
+  sources, those over an error-bound limit (the `limit` variable) in the last hour and those
+  stale for ten minutes, and ranks every host and source by its worst bound, as `ntpstats fleet`
+  does; a `Host` variable selects Prometheus instances. Below, per source, it shows current offset and bound,
   time since the last sample, NTS status, and offset, bound, delay, rolling TDEV, stddev, root
   delay/dispersion, and sample and error rates. Import it and pick your Prometheus data source.
 - `prometheus/ntpstats-rules.yml`: alert rules for a stale source, an error bound above a limit
@@ -53,8 +56,9 @@ cd contrib && docker compose up --build
 # Grafana on http://localhost:3000 (admin/admin): dashboard "Time / ntpstats — network time"
 ```
 
-The tests check that every metric the dashboard and rules use is exported, and that all their
-PromQL expressions parse.
+The tests check that every metric the dashboard and rules use is exported, and that the
+expressions are well formed (balanced brackets, known PromQL functions); they do not run a PromQL
+parser.
 
 ## OpenTelemetry
 

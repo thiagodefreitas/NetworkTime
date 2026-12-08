@@ -26,8 +26,8 @@ works offline. The left rail has five workspaces:
 
 | Workspace | Pages |
 |---|---|
-| **Analyze** | overview, offset (Kalman/RTS/min-delay overlays), stability with confidence intervals, masks, noise model and dynamic view, distribution, network (wedge, FPP, one-way delays), spectrum, holdover, events |
-| **Compare** | every dataset side by side, a dataset against a reference (PPS, GNSS, a better server), the N-cornered hat |
+| **Analyze** | overview (a verdict against your accuracy target, error bound and delay), offset (Kalman/RTS/min-delay overlays), stability with confidence intervals, masks, noise model and dynamic view, distribution, network (wedge, FPP, one-way delays), spectrum, holdover, events |
+| **Compare** | every dataset side by side, the fleet ranking, a dataset against a reference (PPS, GNSS, a better server), the N-cornered hat |
 | **Comply** | time error (TE/TEL, MTIE/TDEV of dTE_L), UTC audit with a verdict and an evidence report |
 | **Lab** | simulator presets, the estimator bench (presets or the delays of a loaded dataset), PTP boundary-clock chains against a budget |
 | **Live** | SNTP/NTPv5 queries and monitoring, local chrony, ntpd, ntpd-rs, ptp4l, gpsd |
