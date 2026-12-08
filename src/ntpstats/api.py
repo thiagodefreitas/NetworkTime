@@ -42,6 +42,7 @@ from .events import detect as detect_events
 from .filters import kalman_series
 from .hat import HatResult, hat_series
 from .holdover import HoldoverResult, holdover_series
+from .khronos import capture_probability, interop_khronos, khronos_combine, khronos_guard, khronos_round
 from .masks import Mask, load_mask
 from .masks import check as check_mask
 from .network import delay_stats, floor_packet_percentage, min_delay_filter, wedge
@@ -100,6 +101,8 @@ __all__ = [
     "read_omnetpp_vec", "write_omnetpp_vec", "inet_oscillator",
     # clock-discipline models (3.6)
     "ntpd_discipline", "lockclock", "chrony_discipline",
+    # Khronos, RFC 9523 (3.10)
+    "khronos_round", "khronos_combine", "khronos_guard", "capture_probability", "interop_khronos",
     # reports
     "dataset_report", "bench_report",
     # extension points

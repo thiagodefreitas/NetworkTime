@@ -32,6 +32,8 @@ Several directions the literature points to are covered, and the survey mostly s
    data; ntpstats would report the offset Khronos would have chosen, when it would have alarmed,
    and what fraction of malicious servers it tolerates, and add it to the estimator bench next to
    RFC 5905 select/cluster. Nothing like it exists in ntpstats.
+   *Done (3.10):* `ntpstats.khronos`, the `khronos` and `khronos-guard` estimators, the `pool-attack`
+   preset and `dataset --khronos`; see [the bench](research-bench.md#khronos-rfc-9523).
 2. **Coverage of advertised uncertainty bounds** [1, 2]. **M.** Generalise `bounds` and
    `validate`: score TrueTime-style ε (sync error + elapsed × maximum drift), ClockBound's
    |offset| + delay/2 + dispersion, and a temperature-aware drift bound (Graham) against the GNSS

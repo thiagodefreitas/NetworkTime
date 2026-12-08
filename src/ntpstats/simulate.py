@@ -403,6 +403,16 @@ PRESETS: Dict[str, Scenario] = {
             ServerSpec("d", PathModel(base=12e-3), PathModel(base=12e-3, queue_mean=4e-3), step_at=12 * 3600, step=100e-3),
         ],
     ),
+    # Twelve servers; an attacker controls the first three and shifts them by +60 ms at 6 h. A client
+    # configured with the first four follows the attacker (three of its four agree); Khronos (RFC 9523)
+    # samples all twelve and its trimmed mean stays with the honest majority.
+    "pool-attack": Scenario(
+        clock=ClockModel(flicker_fm_adev=3e-11),
+        servers=[ServerSpec(f"evil{i}", PathModel(base=(5 + i) * 1e-3), PathModel(base=(5 + i) * 1e-3, queue_mean=2e-3),
+                            step_at=6 * 3600, step=60e-3) for i in range(3)]
+        + [ServerSpec(f"s{i}", PathModel(base=(4 + 2 * i) * 1e-3, queue_mean=1e-3),
+                      PathModel(base=(4 + 2 * i) * 1e-3, queue_mean=2e-3)) for i in range(9)],
+    ),
 }
 
 

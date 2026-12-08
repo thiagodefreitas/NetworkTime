@@ -15,6 +15,13 @@ uploads to PyPI.
 ## [Unreleased]
 
 ### Added
+- **Khronos (RFC 9523)**: `ntpstats.khronos` with a Khronos poll as the RFC's pseudocode (random
+  subsets, bi-sided trimming, the two conditions, resampling and panic mode), the bench estimators
+  `khronos` and `khronos-guard` (NTPv4 on four servers, Khronos taking over beyond H), a
+  `pool-attack` preset where three of a client's four servers shift by 60 ms (NTPv4 on four: 53 ms
+  RMS; guarded by Khronos: 0.45 ms), `capture_probability` for a draw of more than two-thirds
+  malicious servers, and `ntpstats dataset --khronos`: per run of the interop dataset, the offset
+  Khronos would have chosen, its mode, the servers beyond w and the alarm.
 - **Statime**, the new name of ntpd-rs from 2.0 (Trifecta Tech Foundation, 17 November 2026):
   `watch statime` runs `statime status -f prometheus` or reads `statime-metrics`. The metrics reader
   takes the `statime_link_*` names of Statime's unmerged `update-metrics` branch as well as ntpd-rs

@@ -186,7 +186,7 @@ daemons do.
 ### 3.10 candidates: from the literature
 A survey of 2019–2026 research ([docs/RESEARCH_AGENDA.md](docs/RESEARCH_AGENDA.md)) ranks what to
 build next: Khronos (RFC 9523) as an analyser of the interop dataset and a bench selection
-algorithm; coverage of advertised uncertainty bounds against PPS and simulator truth; path
+algorithm (done: `ntpstats.khronos`, `khronos`/`khronos-guard`, `pool-attack`, `dataset --khronos`); coverage of advertised uncertainty bounds against PPS and simulator truth; path
 asymmetry calibration from the validation campaign (#41); a pool-robustness view of the dataset
 (independence, provider concentration); attack injection and detectors in the simulator; PDEV,
 KLTS intervals and a gap-handling check; G.8260 Amd. 1 delay-variation metrics; temperature as a

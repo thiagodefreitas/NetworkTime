@@ -67,6 +67,7 @@ nav:
       - filters: api/filters.md
       - estimators: api/estimators.md
       - disciplines: api/disciplines.md
+      - khronos: api/khronos.md
       - simulate: api/simulate.md
       - bench: api/bench.md
       - trace: api/trace.md

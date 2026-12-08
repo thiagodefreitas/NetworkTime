@@ -355,6 +355,60 @@ ntpstats bench lan internet congested route-change falseticker --seeds 1-5 --dur
     -e ntpd,ntpd-adaptive,chrony,chrony-adaptive,lockclock,regression
 ```
 
+## Khronos (RFC 9523)
+
+Khronos is the IETF's defence against a time-shifting attacker who controls some of the servers or
+the paths to them. Beside an NTPv4 client it polls, every ten NTP polls, `m` servers drawn at random
+from a pool of `n` (15 of 500), drops the lowest and highest third of their offsets and averages the
+rest, provided the remaining offsets lie within `2w` of each other (w = 25 ms) and the average is
+within `ERR + 2w` of where the clock should be. Otherwise it draws again, up to `K` = 3 times, then
+enters *panic mode* over the whole pool. A Khronos offset beyond `H` = 30 ms is an attack: the user is
+warned and Khronos, not NTPv4, steers the clock. Unless more than two-thirds of the servers of one
+draw are malicious, the trimmed mean is bounded by honest samples.
+
+`ntpstats.khronos` implements the round as the RFC's pseudocode (`khronos_round`), two estimators for
+the bench and for logs of several servers, and an analysis of the interop dataset:
+
+- `khronos`: the Khronos offsets alone, one per ten polls, raw samples (no clock filter) unless the
+  last poll alarmed, then the RFC 5905 clock filter output, as the RFC prescribes under attack;
+- `khronos-guard`: the deployment the RFC describes. NTPv4 selection (`rfc5905`) runs on the first
+  four servers, as a client configured with a few servers does; Khronos polls them all and takes
+  over while the two disagree by more than `H`, carried between its polls with the frequency its own
+  last polls imply.
+
+The `pool-attack` preset has twelve servers; the attacker controls the first three and moves them by
++60 ms at 6 h. A client with the first four follows the attacker, since three of its four servers
+agree. 24 h, seeds 1–3, error after a 30 min warm-up:
+
+| Estimator | RMS | max |
+|---|---:|---:|
+| `rfc5905` on the first four servers | 52.6 ms | 70 ms |
+| `khronos-guard` (NTPv4 on four, Khronos on twelve) | 447 µs | 1.4 ms |
+| `khronos` (twelve) | 54 µs | 326 µs |
+| `rfc5905` (twelve) | 21 µs | 124 µs |
+
+Khronos turns a captured client into one within a millisecond or so, with no configuration beyond
+a larger pool. With all twelve servers configured NTPv4's selection is better still: Khronos's
+gain is that it gets the protection from a pool too large to configure, and it trades precision for
+it (one raw sample per server, ten times fewer updates: 297 µs against 92 µs on `internet`). Its
+assumption matters too: on `falseticker`, two of the four servers are wrong and the middle third
+mixes truth and error (14 ms RMS); `khronos-guard` stays with NTPv4 there, since the two never differ
+by more than `H`.
+
+`capture_probability(n, bad, m)` is the chance that one draw is more than two-thirds malicious, the
+only case the trimming cannot bound: 2e-7 per poll for the RFC's example (500 servers, one-seventh
+malicious, m = 15), 1.6e-3 with one-third malicious.
+
+On the interop dataset, `ntpstats dataset --khronos` runs one Khronos poll per run over the nine NTP
+servers (NTPv4, NTS, NTPv5, interleaved). Every run so far is in normal mode with no resampling: the
+middle third spans 0.12–2 ms, far inside 2w = 50 ms, so the public servers would pass Khronos's
+first condition with w of about 1 ms; each poll would tolerate five malicious servers of nine.
+
+```bash
+ntpstats bench pool-attack --estimators rfc5905,khronos,khronos-guard --seeds 1-3
+ntpstats dataset --khronos
+```
+
 ## NTP over PTP (RFC 10030)
 
 RFC 10030 carries NTP messages in a TLV of unicast PTP event messages, so that NICs which time-stamp

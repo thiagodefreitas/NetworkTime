@@ -100,6 +100,7 @@ change in a minor release (always noted in the changelog).
 | `Scenario`, `ClockModel`, `PathModel`, `PathEvent`, `ServerSpec`, `simulate_ntp`, `simulate_multi` | simulator with ground truth ([simulate](simulate.md)) |
 | `load_scenarios`, `run_bench`, `score` | benchmark runner ([bench](bench.md)) |
 | `ntpd_discipline`, `lockclock`, `chrony_discipline` | ntpd's and chrony's clock disciplines and Levine's NIST algorithms in closed loop, with poll adaptation (`maxpoll`, 3.9), also the `ntpd`, `ntpd-rfc`, `ntpd-adaptive`, `chrony`, `chrony-adaptive`, `lockclock` and `levine-kalman` estimators (3.6, 3.9, [disciplines](disciplines.md)) |
+| `khronos_round`, `khronos_combine`, `khronos_guard`, `capture_probability`, `interop_khronos` | Khronos (RFC 9523): one poll, the `khronos` and `khronos-guard` estimators, the chance of a captured draw, and the interop dataset analysis (3.10, [khronos](khronos.md)) |
 
 ## Traces, PTP chains and network simulators
 

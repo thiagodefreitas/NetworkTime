@@ -47,7 +47,7 @@ publish it through the `ntpstats.estimators` entry-point group
 ntpstats bench internet falseticker examples/scenarios/*.toml --seeds 1-10 --html bench.html
 ```
 
-Scenarios are presets (`lan`, `internet`, `congested`, `route-change`, `falseticker`) or
+Scenarios are presets (`lan`, `internet`, `congested`, `route-change`, `falseticker`, `pool-attack`) or
 TOML/JSON files. They describe the clock (frequency offset, drift, white/flicker/random-walk
 noise, temperature cycle), per-server forward and backward paths with events (route change,
 congestion, outage), and falsetickers or stepping servers. Metrics are computed on

@@ -593,6 +593,13 @@ def _builtin():
     register(FunctionEstimator("kalman-combine", kalman_combine, multi=True,
                                description="ntpd-rs-style: per-source Kalman, intersection, inverse-variance mean"))
 
+    from .khronos import khronos_combine, khronos_guard
+
+    register(FunctionEstimator("khronos", khronos_combine, multi=True,
+                               description="RFC 9523 Khronos: random subsets of the servers, trimmed mean"))
+    register(FunctionEstimator("khronos-guard", khronos_guard, multi=True,
+                               description="NTPv4 on the first 4 servers; Khronos takes over beyond H (RFC 9523)"))
+
     from .disciplines import _register as _disciplines
 
     _disciplines()

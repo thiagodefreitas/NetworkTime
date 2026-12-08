@@ -706,6 +706,8 @@ def cmd_dataset(args):
             lines += fh.read().splitlines()
     if args.trend:
         return _dataset_trend(interop_trend(lines, shift=args.shift), files, args)
+    if args.khronos:
+        return _dataset_khronos(lines, files, args)
     rows = interop_summary(lines)
     if args.test:
         rows = [r for r in rows if r["test"] == args.test]
@@ -722,6 +724,27 @@ def cmd_dataset(args):
         dly = format_seconds(r["median_delay"]) if r["median_delay"] is not None else "-"
         print(f"{r['test']:16} {r['server'][:34]:34} {r['runs']:>4} {r['availability']:>6.0%} {off:>14} {dly:>13}  {note}")
     return 0
+
+
+def _dataset_khronos(lines, files, args):
+    from .khronos import interop_khronos
+
+    rows = interop_khronos(lines, m=args.m, w=args.w, h=args.h, seed=args.seed,
+                           tests=[args.test] if args.test else None)
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    print(f"{len(files)} files, {len(rows)} runs; Khronos (RFC 9523) over each run's NTP servers, "
+          f"m={args.m} w={format_seconds(args.w)} H={format_seconds(args.h)}")
+    print(f"{'run':20} {'pool':>4} {'ans':>4} {'Khronos offset':>15} {'median':>10} {'spread':>10} {'mode':>7} "
+          f"{'resamp':>6} {'tolerates':>9}  outliers")
+    fs = lambda v: format_seconds(v) if v is not None else "-"  # noqa: E731
+    for r in rows:
+        flag = "  ALARM" if r["alarm"] else ""
+        print(f"{r['run']:20} {r['pool']:>4} {r['answered']:>4} {fs(r['offset']):>15} {fs(r['median']):>10} "
+              f"{fs(r['spread']):>10} {r['mode']:>7} {r['resamples']:>6} {r['tolerates']:>9}  "
+              f"{', '.join(r['outliers']) or '-'}{flag}")
+    return 3 if args.strict and any(r["alarm"] for r in rows) else 0
 
 
 def _dataset_trend(rows, files, args):
@@ -1664,7 +1687,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--shift", type=float, default=1e-3, help="--trend: a change of the relative offset beyond "
                    "both runs' error bounds (delay/2, Roughtime radius) plus this many seconds is a shift "
                    "(default 1e-3)")
-    s.add_argument("--strict", action="store_true", help="--trend: exit code 3 if a server shifted or is gone")
+    s.add_argument("--khronos", action="store_true", help="per run, the offset Khronos (RFC 9523) would have "
+                   "chosen over the run's NTP servers, its mode, resamplings and the servers beyond w")
+    s.add_argument("--m", type=int, default=15, help="--khronos: servers queried per poll (default 15)")
+    s.add_argument("--w", type=float, default=25e-3, help="--khronos: w, seconds (default 0.025)")
+    s.add_argument("--h", type=float, default=30e-3, help="--khronos: alarm threshold H, seconds (default 0.03)")
+    s.add_argument("--seed", type=int, default=0, help="--khronos: seed of the server choice (default 0)")
+    s.add_argument("--strict", action="store_true", help="--trend: exit code 3 if a server shifted or is gone; "
+                   "--khronos: if a run alarmed")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_dataset)
 
