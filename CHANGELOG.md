@@ -14,6 +14,8 @@ uploads to PyPI.
 
 ## [Unreleased]
 
+## [3.10.0] - 2026-12-08
+
 ### Added
 - **Khronos (RFC 9523)**: `ntpstats.khronos` with a Khronos poll as the RFC's pseudocode (random
   subsets, bi-sided trimming, the two conditions, resampling and panic mode), the bench estimators
@@ -33,9 +35,8 @@ uploads to PyPI.
 - Grafana dashboard: a fleet section on top (sources, sources over an error-bound `limit` in the last
   hour, stale sources, worst bound, and a table of every host and source ranked by worst bound) and
   a `Host` variable for Prometheus instances.
-
 - `docs/RESEARCH_AGENDA.md`: a survey of 2019–2026 papers and standards read against ntpstats,
-  with ranked proposals and references; the ROADMAP's 3.10 candidates come from it.
+  with ranked proposals and references; Khronos and the ROADMAP's 3.11 candidates come from it.
 
 ### Fixed
 - Web UI: the dataset list kept the file name and cut off the sample count; dark-mode primary
@@ -902,7 +903,8 @@ First release of the rewrite. The 2012 Google Summer of Code prototype is kept u
 - Allan deviation τ₀ was hard-coded to 32 s (≈33× error on loopstats data); irregular sampling
   and gaps were ignored. See `docs/STATE_OF_THE_ART.md`.
 
-[Unreleased]: https://github.com/thiagodefreitas/NetworkTime/compare/v3.9.0...HEAD
+[Unreleased]: https://github.com/thiagodefreitas/NetworkTime/compare/v3.10.0...HEAD
+[3.10.0]: https://github.com/thiagodefreitas/NetworkTime/compare/v3.9.0...v3.10.0
 [3.9.0]: https://github.com/thiagodefreitas/NetworkTime/compare/v3.8.0...v3.9.0
 [3.8.0]: https://github.com/thiagodefreitas/NetworkTime/compare/v3.7.1...v3.8.0
 [3.7.1]: https://github.com/thiagodefreitas/NetworkTime/compare/v3.7.0...v3.7.1

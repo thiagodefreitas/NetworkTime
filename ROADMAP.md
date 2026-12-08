@@ -183,10 +183,15 @@ daemons do.
   ([#41](https://github.com/thiagodefreitas/NetworkTime/issues/41)), with the closed-loop results
   and the status of the three RFC 5905 errata (IDs 9215–9217, still "Reported" on 3 November).
 
-### 3.10 candidates: from the literature
+### 3.10: Khronos, Statime, fleet health ✅
+Khronos (RFC 9523) as an analyser of the interop dataset and a bench selection algorithm
+(`ntpstats.khronos`, the `khronos` and `khronos-guard` estimators, the `pool-attack` preset,
+`dataset --khronos`); Statime (ntpd-rs 2.0) metrics; the Overview health strip and the Grafana fleet
+section; the research agenda.
+
+### 3.11 candidates: from the literature
 A survey of 2019–2026 research ([docs/RESEARCH_AGENDA.md](docs/RESEARCH_AGENDA.md)) ranks what to
-build next: Khronos (RFC 9523) as an analyser of the interop dataset and a bench selection
-algorithm (done: `ntpstats.khronos`, `khronos`/`khronos-guard`, `pool-attack`, `dataset --khronos`); coverage of advertised uncertainty bounds against PPS and simulator truth; path
+build next after Khronos: coverage of advertised uncertainty bounds against PPS and simulator truth; path
 asymmetry calibration from the validation campaign (#41); a pool-robustness view of the dataset
 (independence, provider concentration); attack injection and detectors in the simulator; PDEV,
 KLTS intervals and a gap-handling check; G.8260 Amd. 1 delay-variation metrics; temperature as a
@@ -254,3 +259,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 | 3.7.1 | Documentation refresh (README, site home, CLI and API reference), complete sdist test suite, governance and packaging notes |
 | 3.8 | Fleet view and matching alert rules ([#36](https://github.com/thiagodefreitas/NetworkTime/issues/36)); column mapping without a profile ([#35](https://github.com/thiagodefreitas/NetworkTime/issues/35)); PHC, OCP Time Card, ClockBound and fbclock live sources, ptp4l port states ([#21](https://github.com/thiagodefreitas/NetworkTime/issues/21)) |
 | 3.9 | ntpd and chrony poll adaptation and chrony's discipline in the bench ([#40](https://github.com/thiagodefreitas/NetworkTime/issues/40)); Roughtime RFC 10049 and NTPv5 draft-10 clients |
+| 3.10 | Khronos (RFC 9523) in the bench and on the interop dataset; Statime (ntpd-rs 2.0) metrics; Overview health strip; Grafana fleet section; research agenda |
