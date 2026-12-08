@@ -106,6 +106,7 @@ nav:
   - Live interop: INTEROP.md
   - State of the art: STATE_OF_THE_ART.md
   - Tools landscape: LANDSCAPE.md
+  - Research agenda: RESEARCH_AGENDA.md
 
 markdown_extensions:
   - pymdownx.highlight:

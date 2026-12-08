@@ -53,6 +53,7 @@ PAGES = {
     "docs/INTEROP.md": "Live-Interop",
     "docs/STATE_OF_THE_ART.md": "State-of-the-Art",
     "docs/LANDSCAPE.md": "Tools-Landscape",
+    "docs/RESEARCH_AGENDA.md": "Research-Agenda",
     "CHANGELOG.md": "Changelog",
     "ROADMAP.md": "Roadmap",
 }

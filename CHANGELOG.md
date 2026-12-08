@@ -27,6 +27,9 @@ uploads to PyPI.
   hour, stale sources, worst bound, and a table of every host and source ranked by worst bound) and
   a `Host` variable for Prometheus instances.
 
+- `docs/RESEARCH_AGENDA.md`: a survey of 2019–2026 papers and standards read against ntpstats,
+  with ranked proposals and references; the ROADMAP's 3.10 candidates come from it.
+
 ### Fixed
 - Web UI: the dataset list kept the file name and cut off the sample count; dark-mode primary
   buttons had white text on light blue (contrast about 2.5:1).

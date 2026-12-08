@@ -183,6 +183,15 @@ daemons do.
   ([#41](https://github.com/thiagodefreitas/NetworkTime/issues/41)), with the closed-loop results
   and the status of the three RFC 5905 errata (IDs 9215–9217, still "Reported" on 3 November).
 
+### 3.10 candidates: from the literature
+A survey of 2019–2026 research ([docs/RESEARCH_AGENDA.md](docs/RESEARCH_AGENDA.md)) ranks what to
+build next: Khronos (RFC 9523) as an analyser of the interop dataset and a bench selection
+algorithm; coverage of advertised uncertainty bounds against PPS and simulator truth; path
+asymmetry calibration from the validation campaign (#41); a pool-robustness view of the dataset
+(independence, provider concentration); attack injection and detectors in the simulator; PDEV,
+KLTS intervals and a gap-handling check; G.8260 Amd. 1 delay-variation metrics; temperature as a
+covariate of holdover. Also: Statime 2.0 metrics once released, and preprint v2 once #41 has data.
+
 ### 4.0: only when forced
 The 3.x API is final and nothing is scheduled to break it. A 4.0 happens only for a floor
 change (dropping Python 3.9 and numpy 1.x once the supported-versions policy allows), and it
