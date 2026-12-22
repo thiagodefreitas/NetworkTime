@@ -7,6 +7,7 @@ Runs when NTPSTATS_BROWSER_TEST=1 (the CI "browser" job); skipped otherwise.
 
 import glob
 import os
+import shutil
 import threading
 
 import pytest
@@ -16,9 +17,29 @@ EX = os.path.join(ROOT, "examples", "data")
 pytestmark = pytest.mark.skipif(os.environ.get("NTPSTATS_BROWSER_TEST") != "1",
                                 reason="set NTPSTATS_BROWSER_TEST=1 (needs Playwright and Chromium)")
 PAGES = ["analyze/overview", "analyze/offset", "analyze/stability", "analyze/distribution", "analyze/network",
-         "analyze/spectrum", "analyze/holdover", "analyze/events", "compare/table", "compare/fleet", "compare/reference",
-         "compare/hat",
-         "comply/timeerror", "comply/audit", "lab/simulate", "lab/bench", "lab/chain", "live/monitor"]
+         "analyze/spectrum", "analyze/holdover", "analyze/events", "analyze/poll", "analyze/sawtooth",
+         "compare/table", "compare/fleet", "compare/reference", "compare/hat", "compare/khronos",
+         "comply/timeerror", "comply/audit", "comply/validate",
+         "lab/simulate", "lab/bench", "lab/chain", "live/monitor"]
+
+
+def _launch_chromium(p, **kw):
+    env_exe = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    if env_exe:
+        kw.setdefault("executable_path", env_exe)
+    else:
+        exe = glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")
+        if exe:
+            kw.setdefault("executable_path", exe[0])
+    try:
+        return p.chromium.launch(**kw)
+    except Exception:
+        if "executable_path" in kw:
+            raise
+        fallback = shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
+        if not fallback:
+            raise
+        return p.chromium.launch(executable_path=fallback, **kw)
 
 
 @pytest.fixture(scope="module")
@@ -31,12 +52,8 @@ def ui():
     server.STORE.datasets.clear()
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    kw = {}
-    exe = glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")
-    if exe:
-        kw["executable_path"] = exe[0]
     with sync_api.sync_playwright() as p:
-        browser = p.chromium.launch(**kw)
+        browser = _launch_chromium(p)
         page = browser.new_page(viewport={"width": 1400, "height": 900}, bypass_csp=True)  # waits use eval
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -101,6 +118,8 @@ def test_palette_keyboard_and_theme(ui):
     assert ui.evaluate("document.documentElement.dataset.theme") in ("light", "dark")
     ui.keyboard.press("?")
     assert ui.evaluate("document.querySelector('#help').open")
+    ui.keyboard.press("Escape")
+    assert not ui.evaluate("document.querySelector('#help').open")
     assert not ui.errors, ui.errors
 
 
@@ -151,4 +170,57 @@ def test_overview_health_strip(ui):
     ui.wait_for_function("document.querySelector('#ov-verdict').textContent !== '–'", timeout=20000)
     assert "max |offset|" in ui.text_content("#ov-health-text")
     assert ui.evaluate("localStorage.getItem('ntpstats.target')") == "0.1"
+    assert not ui.errors, ui.errors
+
+
+def test_phase4_pages_and_controls(ui):
+    # Ensure 3 overlapping simulated internet datasets are selected (active + 2 ticked).
+    for seed in (11, 12, 13):
+        ui.goto(ui.base + "#/lab/simulate")
+        ui.fill("#sim-hours", "6")
+        ui.fill("#sim-seed", str(seed))
+        before = ui.evaluate("document.querySelectorAll('#datasets li').length")
+        ui.click("#presets [data-preset=internet]")
+        ui.wait_for_function(f"document.querySelectorAll('#datasets li').length === {before + 1}", timeout=20000)
+    ui.evaluate("""() => {
+        const items = [...document.querySelectorAll('#datasets li')];
+        for (const li of items) {
+            const cb = li.querySelector('input[type=checkbox]');
+            if (cb && !cb.disabled && cb.checked) cb.click();
+        }
+        const sims = items.filter(li => li.querySelector('.nm').title.includes('simulated internet (seed 1'));
+        for (const li of sims.slice(0, -1)) {
+            const cb = li.querySelector('input[type=checkbox]');
+            if (cb && !cb.disabled && !cb.checked) cb.click();
+        }
+    }""")
+
+    ui.goto(ui.base + "#/analyze/poll")
+    ui.wait_for_selector("#po-cards .card", timeout=20000)
+    ui.wait_for_selector("#po-table table", timeout=20000)
+    ui.wait_for_selector("#chart-poll canvas", timeout=20000)
+
+    ui.goto(ui.base + "#/compare/hat")
+    ui.select_option("#hat-ci", "klts")
+    ui.wait_for_selector("#chart-hat canvas", timeout=30000)
+    ui.wait_for_function("document.querySelector('#hat-note').textContent.includes('KLTS')", timeout=20000)
+
+    ui.goto(ui.base + "#/compare/khronos")
+    ui.wait_for_selector("#chart-khronos canvas", timeout=30000)
+    ui.wait_for_selector("#kh-table table", timeout=30000)
+
+    ui.goto(ui.base + "#/comply/validate")
+    ui.wait_for_selector("#va-verdict .verdict", timeout=20000)
+    ui.wait_for_selector("#va-cards .card", timeout=20000)
+
+    ui.goto(ui.base + "#/lab/chain")
+    ui.select_option("#ch-class", "D")
+    ui.select_option("#ch-delay", "p2p")
+    ui.check("#ch-synce")
+    ui.fill("#ch-tc", "2")
+    ui.fill("#ch-hops", "3")
+    ui.select_option("#ch-dur", "600")
+    ui.click("#ch-run")
+    ui.wait_for_function("document.querySelector('#ch-note').textContent.includes('IEEE 802.1AS')", timeout=60000)
+    assert ui.query_selector("#ch-table table") is not None
     assert not ui.errors, ui.errors

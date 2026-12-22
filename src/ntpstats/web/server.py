@@ -300,7 +300,7 @@ def api_noise(sid, params):
     from ..noisefit import ALPHAS, fit_series
 
     s = _prepare(sid, params)
-    kinds = [k for k in _q(params, "kinds", "oadev").split(",") if k in ("adev", "oadev", "mdev", "tdev", "hdev")]
+    kinds = [k for k in _q(params, "kinds", "oadev").split(",") if k in ("adev", "oadev", "mdev", "tdev", "hdev", "pdev")]
     nf = fit_series(s, kinds=["oadev"], bootstrap=_q(params, "bootstrap", 0, int), ci=0.95, drift=True)
     top = float(nf.meta.get("max_tau", nf.tau0 * 1e3))
     taus = nf.tau0 * np.unique(np.round(np.logspace(0, np.log10(max(top / nf.tau0, 2.0)), 40)).astype(int))
@@ -337,11 +337,135 @@ def api_holdover(sid, params):
     s = _prepare(sid, params)
     limits = [_value(v) for v in (_q(params, "limit", "") or "").split(",") if v.strip()]
     horizon = _q(params, "horizon", 86400.0, float)
+    temp_id = _q(params, "temperature", None)
+    temp_series = STORE.get(temp_id) if temp_id else None
+    temp_swing = _q(params, "temp_swing", None, float)
     r = holdover_series(s, horizon, source=_q(params, "source", "offset"), model=_q(params, "model", "frequency"),
-                        limits=limits, uncertainty=_q(params, "uncertainty", 20, int), points=50)
+                        limits=limits, uncertainty=_q(params, "uncertainty", 20, int), points=50,
+                        temperature=temp_series, temp_swing=temp_swing)
     d = r.as_dict()
     d.update({"id": sid, "name": s.name})
     return _clean(d)
+
+
+def api_poll(sid, params):
+    from ..polladvice import poll_advice
+    from ..timeerror import _value
+
+    s = _prepare(sid, params)
+    target_raw = _q(params, "target", "1ms")
+    target = _value(target_raw) if target_raw else None
+    model = _q(params, "model", "frequency")
+    if model not in ("frequency", "drift"):
+        raise ValueError(f"unknown poll model {model!r} (choose 'frequency' or 'drift')")
+    ci = _q(params, "ci", 0.95, float)
+    uncertainty = _q(params, "uncertainty", 0, int)
+    r = poll_advice(s, target=target, ci=ci, model=model, uncertainty=uncertainty)
+    d = r.as_dict()
+    d.update({"id": sid, "name": s.name})
+    return _clean(json.loads(json.dumps(d, default=_json_default)))
+
+
+def api_sawtooth(sid, params):
+    from ..ubx import apply_qerr
+
+    pps = _prepare(sid, params)
+    ubx_id = _q(params, "ubx", None)
+    if ubx_id:
+        qe = STORE.get(ubx_id)
+    elif "qerr" in pps.extra:
+        ok = np.isfinite(pps.extra["qerr"])
+        if int(ok.sum()) < 3:
+            raise ValueError("fewer than 3 finite qErr samples in this dataset")
+        qe = TimeSeries(pps.t[ok], pps.extra["qerr"][ok], name="qErr")
+    else:
+        raise ValueError("this dataset has no qErr column; select a UBX-TIM-TP dataset")
+    sign_raw = _q(params, "sign", "auto")
+    sign = sign_raw if sign_raw == "auto" else int(sign_raw)
+    max_dt = _q(params, "max_dt", 0.5, float)
+    corr = apply_qerr(pps, qe, sign=sign, max_dt=max_dt)
+    uncorr = TimeSeries(corr.t, corr.extra["uncorrected"], name=f"{pps.name} (uncorrected)")
+    stab_before = [r.as_dict() for r in series_stability(uncorr, kinds=["oadev", "tdev"], ci=None)] if len(corr) >= 8 else []
+    stab_after = [r.as_dict() for r in series_stability(corr, kinds=["oadev", "tdev"], ci=None)] if len(corr) >= 8 else []
+    idx = _decimate(corr.t, corr.offset, _q(params, "max_points", 2000, int))
+    return _clean(json.loads(json.dumps({
+        "id": sid,
+        "name": corr.name,
+        "meta": corr.meta,
+        "before": summary(uncorr),
+        "after": summary(corr),
+        "t": _f(corr.t[idx]),
+        "raw": _f(corr.extra["uncorrected"][idx]),
+        "corrected": _f(corr.offset[idx]),
+        "qerr": _f(corr.extra["qerr"][idx]) if "qerr" in corr.extra else [],
+        "stability_before": stab_before,
+        "stability_after": stab_after,
+    }, default=_json_default)))
+
+
+def api_validate(sid, params):
+    from ..refcheck import calibrate_asymmetry, validate
+
+    tracking = _prepare(sid, params)
+    ref_id = _q(params, "ref", "")
+    ref = STORE.get(ref_id)
+    meas_ids = [i for i in (_q(params, "measurements", "") or "").split(",") if i]
+    meas_list = [STORE.get(i) for i in meas_ids]
+    warmup = _q(params, "warmup", 3600.0, float)
+    res = validate(ref, tracking, measurements=meas_list or None, warmup=warmup)
+    out = res.as_dict()
+    out.update({"id": sid, "name": tracking.name, "ref_name": ref.name})
+    cal_flag = _q(params, "calibrate", "")
+    if cal_flag in ("1", "true", "yes") and meas_list:
+        out["calibration"] = calibrate_asymmetry(meas_list, reference=ref, warmup=warmup)
+    elif cal_flag in ("1", "true", "yes"):
+        out["calibration"] = []
+    return _clean(json.loads(json.dumps(out, default=_json_default)))
+
+
+def api_khronos(params):
+    from ..estimators import rfc5905_combine
+    from ..khronos import khronos_combine, khronos_guard
+
+    ids = [i for i in (_q(params, "ids", "") or "").split(",") if i]
+    if len(ids) < 3:
+        raise ValueError("Khronos requires three or more peer datasets")
+    series_list = [STORE.get(i) for i in ids]
+    m_raw = _q(params, "m", None, int)
+    m = m_raw if m_raw else min(12, len(series_list))
+    w = _q(params, "w", 0.025, float)
+    h = _q(params, "h", 0.03, float)
+    k_res = khronos_combine(series_list, m=m, w=w, h=h)
+    g_res = khronos_guard(series_list, m=m, w=w, h=h)
+    r_res = rfc5905_combine(series_list)
+    t_grid = g_res.t if len(g_res.t) else k_res.t
+    kx = np.interp(t_grid, k_res.t, k_res.offset) if len(k_res.t) and len(t_grid) else np.full_like(t_grid, np.nan)
+    gx = g_res.offset if len(g_res.t) else np.full_like(t_grid, np.nan)
+    rx = np.interp(t_grid, r_res.t, r_res.offset) if len(r_res.t) and len(t_grid) else np.full_like(t_grid, np.nan)
+    idx = _decimate(t_grid, np.nan_to_num(gx), _q(params, "max_points", 3000, int))
+    return _clean(json.loads(json.dumps({
+        "ids": ids,
+        "names": [s.name for s in series_list],
+        "m": m,
+        "w": w,
+        "h": h,
+        "t": _f(t_grid[idx]),
+        "khronos": _f(kx[idx]),
+        "guard": _f(gx[idx]),
+        "rfc5905": _f(rx[idx]),
+        "alarms": {
+            "khronos": k_res.meta.get("alarms", []),
+            "guard": g_res.meta.get("alarms", []),
+        },
+        "summary": {
+            "khronos_rms": float(np.sqrt(np.nanmean(kx ** 2))) if np.isfinite(kx).any() else None,
+            "guard_rms": float(np.sqrt(np.nanmean(gx ** 2))) if np.isfinite(gx).any() else None,
+            "rfc5905_rms": float(np.sqrt(np.nanmean(rx ** 2))) if np.isfinite(rx).any() else None,
+            "khronos_share": float(g_res.meta.get("khronos_share", 0.0)),
+            "alarm_count": len(k_res.meta.get("alarms", [])),
+            "takeover_count": len(g_res.meta.get("alarms", [])),
+        },
+    }, default=_json_default)))
 
 
 def api_network(sid, params):
@@ -363,11 +487,23 @@ def api_network(sid, params):
     order = np.argsort(q, kind="stable")
     win = _q(params, "window", None, float) or max(200.0, 32 * s.median_interval())
     ft, fpp = floor_packet_percentage(s, window=win, cluster=stats["cluster_width"])
+    pdv: Optional[Dict[str, Any]] = None
+    try:
+        from ..network import pdv_metrics
+
+        pm = pdv_metrics(s, window=win, cluster=cluster)
+        pdv = {k: pm[k] for k in (
+            "windows", "cluster_width", "robust_floor", "percentile_pdv_median",
+            "band_mean_median", "cluster_range_median", "floor_drift_pp", "exceptional_windows",
+        ) if k in pm}
+    except ValueError:
+        pdv = None
     return {
         "id": sid,
         "name": s.name,
         "timestamping": s.meta.get("timestamping"),
         "stats": _clean(stats),
+        "pdv": _clean(pdv),
         "t": _f(s.t[idx]),
         "delay": _f(s.extra["delay"][idx]),
         "wedge": {"q": _f(q[order]), "offset": _f(x[order])},
@@ -434,9 +570,11 @@ def api_hat(params):
     ids = [i for i in (_q(params, "ids", "") or "").split(",") if i]
     if len(ids) < 3:
         raise ValueError("the cornered hat needs three or more datasets")
-    res = hat_series([STORE.get(i) for i in ids], method=_q(params, "method", "gcov"))
+    ci_method = _q(params, "ci_method", "normal")
+    res = hat_series([STORE.get(i) for i in ids], method=_q(params, "method", "gcov"), ci_method=ci_method)
     d = res.as_dict()
     d["ids"] = ids
+    d["ci_method"] = ci_method
     return _clean(json.loads(json.dumps(d, default=_json_default)))
 
 
@@ -479,13 +617,34 @@ def api_chain(body):
     from .. import ptpsim as P
     from ..simulate import PathModel
 
+    hops = int(body.get("hops", 10))
+    delay_mechanism = str(body.get("delay_mechanism", "e2e"))
+    if delay_mechanism not in ("e2e", "p2p"):
+        raise ValueError(f"unknown delay mechanism {delay_mechanism!r}")
+    synce = bool(body.get("synce", False))
+    tc_raw = body.get("tc_hops")
+    node_types: Optional[tuple] = None
+    if tc_raw:
+        if isinstance(tc_raw, str):
+            tokens = [tok.strip() for tok in tc_raw.split(",") if tok.strip()]
+        else:
+            tokens = [str(tok).strip() for tok in tc_raw if str(tok).strip()]
+        if tokens:
+            nt = ["bc"] * hops
+            for tok in tokens:
+                idx_h = int(tok) - 1
+                if not 0 <= idx_h < hops:
+                    raise ValueError(f"tc_hops entry {tok!r} out of range 1..{hops}")
+                nt[idx_h] = "tc"
+            node_types = tuple(nt)
     link = P.Link(asymmetry=float(body.get("asymmetry", 0.0)), timestamp_noise=float(body.get("timestamp_noise", 4e-9)),
                   pdv=PathModel(queue_mean=float(body["pdv"]), load=0.5) if body.get("pdv") else None)
     opts = {k: float(body[k]) for k in ("kp", "ki") if body.get(k) not in (None, "")}
-    sc = P.ChainScenario(hops=int(body.get("hops", 10)), duration=float(body.get("duration", 1800.0)),
+    sc = P.ChainScenario(hops=hops, duration=float(body.get("duration", 1800.0)),
                          sync_rate=float(body.get("sync_rate", 16.0)), servo=str(body.get("servo", "pi")),
                          servo_options=opts, link=link, asymmetry_spread=float(body.get("asymmetry_spread", 0.0)),
-                         seed=int(body.get("seed", 1)))
+                         seed=int(body.get("seed", 1)), synce=synce, delay_mechanism=delay_mechanism,
+                         node_types=node_types)
     if not 1 <= sc.hops <= 64 or sc.duration * sc.sync_rate * sc.hops > 4e6:
         raise ValueError("chain too large for the UI (hops x duration x sync rate)")
     res = P.simulate_chain(sc)
@@ -494,6 +653,8 @@ def api_chain(body):
     step = max(1, int(round(sc.sync_rate)))  # one point per second
     te = {str(i): _f(res.te[i][::step]) for i in range(1, len(res.te))}
     out = {**res.as_dict(), "verdict": verdict, "t": _f(res.t[::step]), "te": te}
+    if delay_mechanism == "p2p":
+        out["ieee8021as_bound"] = P.ieee8021as_bound(sc.hops)
     if body.get("store"):
         ids = [STORE.add(res.series(i)) for i in range(1, len(res.te))]
         out["datasets"] = [STORE.describe(i) for i in ids]
@@ -741,6 +902,8 @@ _GET_ROUTES = {
     "holdover": lambda sid, p: api_holdover(sid, p), "dynamic": lambda sid, p: api_dynamic(sid, p),
     "audit": lambda sid, p: api_audit(sid, p), "trace": lambda sid, p: api_trace(sid, p),
     "compare": lambda sid, p: api_compare(sid, p), "health": lambda sid, p: api_health(sid, p),
+    "poll": lambda sid, p: api_poll(sid, p), "sawtooth": lambda sid, p: api_sawtooth(sid, p),
+    "validate": lambda sid, p: api_validate(sid, p),
 }
 
 
@@ -758,6 +921,8 @@ def _dispatch_get(route, params) -> ApiResponse:
         return _json_response(api_monitor_status())
     if route == ["hat"]:
         return _json_response(api_hat(params))
+    if route == ["khronos"]:
+        return _json_response(api_khronos(params))
     if route == ["estimators"]:
         return _json_response(api_estimators())
     if route == ["fleet"]:

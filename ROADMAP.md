@@ -7,7 +7,7 @@ both groups already use (see the [tools landscape](docs/LANDSCAPE.md)). Items ar
 [GitHub issues](https://github.com/thiagodefreitas/NetworkTime/issues), labelled `industry`,
 `research`, `community`, `good first issue` and `help wanted`.
 
-*Reviewed 20 October 2026.*
+*Reviewed 23 December 2026.*
 
 ## Who it is for, and what they need
 
@@ -189,13 +189,26 @@ Khronos (RFC 9523) as an analyser of the interop dataset and a bench selection a
 `dataset --khronos`); Statime (ntpd-rs 2.0) metrics; the Overview health strip and the Grafana fleet
 section; the research agenda.
 
-### 3.11 candidates: from the literature
-A survey of 2019–2026 research ([docs/RESEARCH_AGENDA.md](docs/RESEARCH_AGENDA.md)) ranks what to
-build next after Khronos: coverage of advertised uncertainty bounds against PPS and simulator truth; path
-asymmetry calibration from the validation campaign (#41); a pool-robustness view of the dataset
-(independence, provider concentration); attack injection and detectors in the simulator; PDEV,
-KLTS intervals and a gap-handling check; G.8260 Amd. 1 delay-variation metrics; temperature as a
-covariate of holdover. Also: Statime 2.0 metrics once released, and preprint v2 once #41 has data.
+### 3.10.1: Hardening & correctness fixes ✅
+- Fixed `PathModel.sample()` overlapping `PathEvent` floor overwrite, analytic flicker-FM scaling, independent `white_pm` across peers in `simulate_multi()`, expanded `pool-attack` to 24 servers, prefix-causal estimators (`regression`, `feedforward`, `kalman-dw`, `kalman-combine`), Joseph-form covariance + rejection-gate recovery in `filters.py`, `khronos_guard` fallback/`freq[0]`, `chrony_discipline` `V <= 0` guard, `levine-kalman` voted variance scaling, `holdover` frequency-source gap handling, `poll_advice` white-PM rescaling, `audit` boundary overlap, `events` `dt`-normalization, and `--log-dir` restriction on remote Web UI binds.
+
+### 3.11: Research agenda v1 (bounds, attacks, closed-loop multi-source, robustness) ✅
+- Generalized uncertainty bound coverage (`bounds.py`: `compute_bound`, `evaluate_bounds`; `bench.py`: `score_bounds`; `cli`: `bounds --model/--max-drift`).
+- Closed-loop multi-source disciplines (`khronos-closed`, `chrony-multi`, `statime`).
+- Attack injection & richer path physics (`delay_ramp`, `cyclic_amp`/`cyclic_period`, `burst_corr`/`pareto_alpha`, `kernel_*`, `delay-attack`, `cyclic-asymmetry` presets; `cyclic_asymmetry`, `clock_consistency` detectors).
+- Pool robustness & asymmetry calibration (`dataset --robustness`, `validate --calibrate`).
+
+### 3.12: Thermal holdover, metrology extensions & PTP chains v2 ✅
+- Temperature-aware holdover (`ClockModel` thermal curve, `hwmon` temperature reader, `fit_temperature()`, `holdover --temperature/--temp-swing`).
+- Parabolic Deviation (`pdev`) with exact discrete EDF and `noisefit` support; Galleani–Sesia `gapped_freq_adev()`.
+- Deterministic Wishart KLTS Bayesian confidence intervals (`hat --ci-method klts`).
+- ITU-T G.8260 Amd. 1 `pdv_metrics()` (`network --pdv`).
+- PTP chain simulator v2: G.8273.2 Class `D`, SyncE physical-layer assist, P2P delay mechanism, mixed BC/TC chains, and `ieee8021as_bound()`.
+
+### Phase 4: CLI modularization, Web UI parity & publication prep ✅
+- Modularized `src/ntpstats/cli.py` into the `src/ntpstats/cli/` package (`common`, `core`, `metrology`, `ops`, `bench`, `protocols`) with zero breaking CLI or import changes.
+- Added Pyodide-compatible Web UI endpoints and pages for `poll`, `sawtooth`, `khronos`, and `validate`; surfaced `pdev`, `ci_method=klts`, G.8260 PDV cards, thermal holdover swing, attack presets, and PTP Class D / SyncE / P2P / mixed TC-BC controls in the UI.
+- Remaining: real multi-week hardware validation campaign ([#41](https://github.com/thiagodefreitas/NetworkTime/issues/41)) and preprint v2 (blocked on physical GNSS+chrony logging, not code).
 
 ### 4.0: only when forced
 The 3.x API is final and nothing is scheduled to break it. A 4.0 happens only for a floor
@@ -248,6 +261,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 | 2.16 | Delay traces and trace replay in the bench; PTP servos and boundary-clock chains against TE budgets ([#29](https://github.com/thiagodefreitas/NetworkTime/issues/29), part 1) |
 | 2.17 | OMNeT++/INET and ns-3 interop; Huygens-style and ntpd-rs-style estimators; reproducible trace benchmark; web UI overhaul ([#29](https://github.com/thiagodefreitas/NetworkTime/issues/29)) |
 | 3.0 | Stable API final for 3.x (no breaking changes), production/stable metadata and support policy, JOSS paper draft, documentation refresh |
+| 3.10.1 | Hardening & correctness fixes across simulator, filters, Khronos, disciplines, holdover, audit, events, and Web UI security |
+| 3.11 | Generalized bound coverage, closed-loop multi-source disciplines, attack injection & path physics, pool robustness & asymmetry calibration |
+| 3.12 | Thermal holdover, PDEV with exact EDF, gapped AVAR, Wishart KLTS CIs, G.8260 Amd. 1 PDV, PTP chains v2 (Class D, SyncE, P2P, mixed TC/BC) |
+| Phase 4 | Modular `ntpstats.cli` package, Web UI parity (`poll`, `sawtooth`, `khronos`, `validate`, KLTS/PDV/chain v2 controls), roadmap & paper refresh |
 | 3.1 | PTP exchanges, transparent clocks and ptp4l/SPTP-style clients in the bench ([#29](https://github.com/thiagodefreitas/NetworkTime/issues/29)); NTP over PTP (RFC 10030) in captures ([#21](https://github.com/thiagodefreitas/NetworkTime/issues/21)) |
 | 3.2 | ntpd-rs live source, CSPTP in captures, chrony 4.9 documentation checks ([#21](https://github.com/thiagodefreitas/NetworkTime/issues/21)) |
 | 3.3 | Quality release: UI at phone width and with degenerate data, clean CLI errors, dTE_H at slow sampling, gallery notebook, docs for search ([#38](https://github.com/thiagodefreitas/NetworkTime/issues/38)) |

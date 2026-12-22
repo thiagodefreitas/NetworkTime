@@ -242,6 +242,8 @@
             <option value="offset">offset</option>
             <option value="frequency">frequency column</option>
           </select></label>
+        <label>Temp <select id="ho-temp"><option value="">none</option></select></label>
+        <label title="Peak-to-peak temperature swing during holdover">Temp swing °C <input type="number" id="ho-temp-swing" placeholder="0" step="0.5" min="0" style="width:4.5em"></label>
       </div>
       <div id="ho-cards" class="cards"></div>
       <div class="panel"><div class="panel-head"><h3>Predicted time error after loss of reference</h3><span class="grow"></span><button class="mini" data-export="holdover">PNG</button></div>
@@ -252,6 +254,44 @@
     <section class="page" data-page="analyze/events" data-title="Events">
       <div id="ev-cards" class="cards"></div>
       <div id="events" class="table-wrap"></div>
+    </section>
+
+    <section class="page" data-page="analyze/poll" data-title="Poll advisor">
+      <div class="subcontrols">
+        <label title="Accuracy target, e.g. 1ms or 100us">Target <input type="text" id="po-target" value="1ms" size="7"></label>
+        <label>Model <select id="po-model">
+            <option value="frequency">last frequency</option>
+            <option value="drift">frequency + drift</option>
+          </select></label>
+        <label>Interval <select id="po-ci">
+            <option value="0.95">95 %</option>
+            <option value="0.683">68.3 %</option>
+          </select></label>
+      </div>
+      <div id="po-cards" class="cards"></div>
+      <div class="panel"><div class="panel-head"><h3>Predicted error vs. poll interval</h3><span class="grow"></span><button class="mini" data-export="poll">PNG</button></div>
+        <div class="chart tall" id="chart-poll"></div></div>
+      <div id="po-table" class="table-wrap"></div>
+      <p class="note" id="po-note"></p>
+    </section>
+
+    <section class="page" data-page="analyze/sawtooth" data-title="Sawtooth">
+      <div class="subcontrols">
+        <label>qErr source <select id="sw-ubx"><option value="">embedded qErr column</option></select></label>
+        <label>Sign <select id="sw-sign">
+            <option value="auto">auto</option>
+            <option value="+1">+1</option>
+            <option value="-1">−1</option>
+          </select></label>
+      </div>
+      <div id="sw-cards" class="cards"></div>
+      <div class="grid2">
+        <div class="panel"><div class="panel-head"><h3>Offset before &amp; after qErr</h3><span class="grow"></span><button class="mini" data-export="sw-offset">PNG</button></div>
+          <div class="chart" id="chart-sw-offset"></div></div>
+        <div class="panel"><div class="panel-head"><h3>TDEV before &amp; after qErr</h3><span class="grow"></span><button class="mini" data-export="sw-tdev">PNG</button></div>
+          <div class="chart" id="chart-sw-tdev"></div></div>
+      </div>
+      <p class="note" id="sw-note"></p>
     </section>
 
     <!-- ========================= COMPARE ========================= -->
@@ -293,12 +333,29 @@
             <option value="gcov">Groslambert covariance</option>
             <option value="hat">N-cornered hat</option>
           </select></label>
+        <label>CI <select id="hat-ci">
+            <option value="normal">Normal</option>
+            <option value="klts">KLTS (Wishart)</option>
+          </select></label>
         <span class="hint">Uses the active dataset and the ticked ones (three or more), measured against each other over a common time span.</span>
       </div>
       <div class="panel"><div class="panel-head"><h3>Individual stability of each source</h3><span class="grow"></span><button class="mini" data-export="hat">PNG</button></div>
         <div class="chart tall" id="chart-hat"></div></div>
       <div id="hat-table" class="table-wrap"></div>
       <p class="note" id="hat-note"></p>
+    </section>
+
+    <section class="page" data-page="compare/khronos" data-title="Khronos">
+      <div class="subcontrols">
+        <label title="RFC 9523 window width w (seconds)">w (s) <input type="number" id="kh-w" value="0.025" step="0.005" min="0.001" style="width:5.5em"></label>
+        <label title="Alarm / takeover threshold H (seconds)">H (s) <input type="number" id="kh-h" value="0.03" step="0.005" min="0.001" style="width:5.5em"></label>
+        <span class="hint">Uses the active dataset and the ticked ones (three or more peer series).</span>
+      </div>
+      <div id="kh-cards" class="cards"></div>
+      <div class="panel"><div class="panel-head"><h3>Khronos vs. guard vs. RFC 5905 combine</h3><span class="grow"></span><button class="mini" data-export="khronos">PNG</button></div>
+        <div class="chart tall" id="chart-khronos"></div></div>
+      <div id="kh-table" class="table-wrap"></div>
+      <p class="note" id="kh-note"></p>
     </section>
 
     <!-- ========================= COMPLY ========================= -->
@@ -347,6 +404,23 @@
       <details class="details"><summary>Windows</summary><div id="au-windows" class="table-wrap"></div></details>
     </section>
 
+    <section class="page" data-page="comply/validate" data-title="Validate">
+      <div class="subcontrols">
+        <label>Reference <select id="va-ref"></select></label>
+        <label>Warm-up <select id="va-warmup">
+            <option value="0">none</option>
+            <option value="600">10 min</option>
+            <option value="3600" selected>1 h</option>
+          </select></label>
+        <label class="check" title="Include per-server near-floor path asymmetry calibration"><input type="checkbox" id="va-calibrate"> calibrate</label>
+        <span class="hint">Checks the active tracking dataset against an independent reference (e.g. GNSS PPS).</span>
+      </div>
+      <div id="va-verdict"></div>
+      <div id="va-cards" class="cards"></div>
+      <div id="va-table" class="table-wrap"></div>
+      <p class="note" id="va-note"></p>
+    </section>
+
     <!-- ========================= LAB ========================= -->
     <section class="page" data-page="lab/simulate" data-title="Simulate">
       <p class="note">A free-running clock measured through a modelled network; every dataset carries the true offset, so filters can be scored.</p>
@@ -358,6 +432,9 @@
         <button class="preset" data-preset="falseticker"><b>Falseticker</b><span>4 servers, one wrong, one stepping</span></button>
         <button class="preset" data-preset="ptp-lan"><b>PTP LAN</b><span>1 Sync/s, switches without PTP support</span></button>
         <button class="preset" data-preset="ptp-tc"><b>PTP + TC</b><span>transparent clocks correct queueing</span></button>
+        <button class="preset" data-preset="pool-attack"><b>Pool attack</b><span>24 servers, staged offset attack</span></button>
+        <button class="preset" data-preset="delay-attack"><b>Delay attack</b><span>asymmetric delay ramp injection</span></button>
+        <button class="preset" data-preset="cyclic-asymmetry"><b>Cyclic asymmetry</b><span>periodic directional path shift</span></button>
       </div>
       <div class="subcontrols">
         <label>Duration (h) <input id="sim-hours" type="number" value="24" min="0.1" step="0.1"></label>
@@ -391,7 +468,10 @@
         <label title="queueing between boundary clocks (switches without PTP support)">PDV <input id="ch-pdv" type="text" placeholder="none" size="6"></label>
         <label title="PI gains; empty: linuxptp defaults">kp <input id="ch-kp" type="text" size="4"></label>
         <label>ki <input id="ch-ki" type="text" size="6"></label>
-        <label>Class <select id="ch-class"><option>B</option><option>A</option><option>C</option></select></label>
+        <label>Class <select id="ch-class"><option>B</option><option>A</option><option>C</option><option>D</option></select></label>
+        <label>Delay <select id="ch-delay"><option value="e2e">E2E</option><option value="p2p">P2P</option></select></label>
+        <label class="check" title="SyncE physical-layer frequency assist"><input type="checkbox" id="ch-synce"> SyncE</label>
+        <label title="Comma-separated 1-based hop numbers that are transparent clocks, e.g. 2,4">TC hops <input id="ch-tc" type="text" placeholder="none" size="6"></label>
         <label>Budget <input id="ch-budget" type="text" value="1.1us" size="6"></label>
         <span class="grow"></span>
         <button class="btn primary" id="ch-run">Simulate chain</button>

@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2012-2026 Thiago de Freitas (https://github.com/thiagodefreitas)
+"""Phase 4 tests: modular CLI package, new Web UI endpoints, and static asset parity."""
+
+import json
+import os
+import re
+
+import numpy as np
+import pytest
+
+import ntpstats.cli as cli_mod
+from ntpstats.series import TimeSeries
+from ntpstats.web import server as S
+
+EX = os.path.join(os.path.dirname(__file__), "..", "examples", "data")
+STATIC = os.path.join(os.path.dirname(__file__), "..", "src", "ntpstats", "web", "static")
+
+
+def call(method, path, body=b""):
+    if not isinstance(body, bytes):
+        body = json.dumps(body).encode()
+    r = S.dispatch(method, path, {"X-Filename": "f"}, body)
+    return r.status, (json.loads(r.body) if r.content_type.startswith("application/json") else r.body)
+
+
+@pytest.fixture()
+def clean_store():
+    S.STORE.datasets.clear()
+    yield S.STORE
+    S.STORE.datasets.clear()
+
+
+# ---------------------------------------------------------------- CLI package
+def test_cli_is_modular_package():
+    assert hasattr(cli_mod, "__path__")
+    assert callable(cli_mod.main) and callable(cli_mod.build_parser)
+    parser = cli_mod.build_parser()
+    sub = next(a for a in parser._actions if hasattr(a, "choices") and isinstance(a.choices, dict))
+    for cmd in (
+        "info", "stability", "network", "report", "columns", "plugins",
+        "noise", "spectrum", "hat", "holdover", "poll", "sawtooth", "cv",
+        "audit", "events", "prom", "bounds", "timeerror", "fleet", "validate",
+        "simulate", "bench", "trace", "chain",
+        "query", "roughtime", "monitor", "watch", "dataset", "ui",
+    ):
+        assert cmd in sub.choices, cmd
+
+
+def test_cli_simulate_accepts_all_presets():
+    from ntpstats.simulate import PRESETS
+
+    parser = cli_mod.build_parser()
+    sub = next(a for a in parser._actions if hasattr(a, "choices") and isinstance(a.choices, dict))
+    sim = sub.choices["simulate"]
+    preset_arg = next(a for a in sim._actions if a.dest == "preset")
+    assert set(PRESETS) == set(preset_arg.choices)
+
+
+def test_cli_smoke_submodules(capsys):
+    log = os.path.join(EX, "chrony-measurements.log")
+    assert cli_mod.main(["info", log, "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert rows and rows[0]["samples"] > 0
+    assert cli_mod.main(["poll", log, "--target", "100ms", "--uncertainty", "0", "--json"]) == 0
+    poll_out = json.loads(capsys.readouterr().out)
+    assert poll_out and "intervals" in poll_out[0]
+
+
+# --------------------------------------------------------------- Web API v4
+def test_web_poll_endpoint(clean_store):
+    st, ds = call("POST", "/api/simulate", {"preset": "internet", "duration": 12 * 3600, "seed": 1})
+    assert st == 200
+    sid = ds[0]["id"]
+    st, p = call("GET", f"/api/poll/{sid}?target=10ms&model=frequency&uncertainty=0")
+    assert st == 200 and p["id"] == sid and "intervals" in p and "error" in p and len(p["intervals"]) > 0
+    st, err = call("GET", f"/api/poll/{sid}?model=bogus")
+    assert st == 400 and "unknown poll model" in err["error"]
+
+
+def test_web_sawtooth_endpoint_embedded_and_companion(clean_store):
+    rng = np.random.default_rng(7)
+    n = 120
+    t = 1700000000.0 + np.arange(n, dtype=float)
+    qerr = rng.uniform(-10e-9, 10e-9, n)
+    raw = qerr + rng.normal(0.0, 0.5e-9, n)
+    sid_plain = clean_store.add(TimeSeries(t, raw, name="pps-plain"))
+    st, err = call("GET", f"/api/sawtooth/{sid_plain}")
+    assert st == 400 and "qErr" in err["error"]
+
+    sid_emb = clean_store.add(TimeSeries(t, raw, name="pps-qerr", extra={"qerr": qerr}))
+    st, r = call("GET", f"/api/sawtooth/{sid_emb}")
+    assert st == 200 and r["meta"]["matched"] == n
+    assert r["meta"]["diff_rms_after"] < r["meta"]["diff_rms_before"]
+    assert len(r["t"]) == len(r["raw"]) == len(r["corrected"])
+
+    sid_qe = clean_store.add(TimeSeries(t, qerr, name="ubx-tim-tp"))
+    st, r2 = call("GET", f"/api/sawtooth/{sid_plain}?ubx={sid_qe}")
+    assert st == 200 and r2["meta"]["diff_rms_after"] < r2["meta"]["diff_rms_before"]
+
+
+def test_web_validate_endpoint(clean_store):
+    n = 200
+    t = 1700000000.0 + np.arange(n, dtype=float)
+    rng = np.random.default_rng(3)
+    ref_s = TimeSeries(t, rng.normal(0.0, 5e-7, n), name="pps-ref")
+    tr_s = TimeSeries(
+        t,
+        rng.normal(0.0, 2e-5, n),
+        name="chrony-tracking",
+        extra={
+            "max_error": np.full(n, 5e-4),
+            "root_delay": np.full(n, 1e-3),
+            "root_dispersion": np.full(n, 2e-4),
+        },
+    )
+    sid_ref = clean_store.add(ref_s)
+    sid_tr = clean_store.add(tr_s)
+    st, v = call("GET", f"/api/validate/{sid_tr}?ref={sid_ref}&warmup=0&calibrate=1")
+    assert st == 200 and v["ref_name"] == "pps-ref" and v["samples"] > 0 and "calibration" in v
+    st, err = call("GET", f"/api/validate/{sid_tr}?ref=missing")
+    assert st == 404
+
+
+def test_web_khronos_endpoint(clean_store):
+    sims = [call("POST", "/api/simulate", {"preset": "internet", "duration": 6 * 3600, "seed": k})[1][0]["id"]
+            for k in (1, 2, 3)]
+    st, err = call("GET", f"/api/khronos?ids={sims[0]},{sims[1]}")
+    assert st == 400 and "three" in err["error"]
+    st, k = call("GET", f"/api/khronos?ids={','.join(sims)}&w=0.025&h=0.03")
+    assert st == 200 and len(k["t"]) > 0
+    assert len(k["khronos"]) == len(k["guard"]) == len(k["rfc5905"]) == len(k["t"])
+    assert "alarms" in k and "summary" in k
+
+
+def test_web_phase3_upgrades_network_hat_holdover_chain(clean_store):
+    sims = [call("POST", "/api/simulate", {"preset": "internet", "duration": 6 * 3600, "seed": k})[1][0]["id"]
+            for k in (1, 2, 3)]
+    st, net = call("GET", f"/api/network/{sims[0]}")
+    assert st == 200 and isinstance(net["pdv"], dict) and "robust_floor" in net["pdv"]
+
+    st, h = call("GET", f"/api/hat?ids={','.join(sims)}&ci_method=klts")
+    assert st == 200 and h["ci_method"] == "klts" and len(h["sources"]) == 3
+
+    st, ho = call("GET", f"/api/holdover/{sims[0]}?horizon=3600&temp_swing=5")
+    assert st == 200 and len(ho["t"]) > 0
+
+    st, ch = call("POST", "/api/chain", {
+        "hops": 3, "duration": 600, "sync_rate": 4, "cls": "D",
+        "synce": True, "delay_mechanism": "p2p", "tc_hops": [2],
+    })
+    assert st == 200 and "ieee8021as_bound" in ch and ch["ieee8021as_bound"]["worst_case_te"] > 0
+
+
+# ------------------------------------------------------- static asset parity
+def test_static_html_matches_app_js_pages():
+    with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as fh:
+        html = fh.read()
+    with open(os.path.join(STATIC, "app.js"), encoding="utf-8") as fh:
+        js = fh.read()
+
+    html_pages = set(re.findall(r'data-page="([^"]+)"', html))
+    render_block = re.search(r"const RENDER = \{(.*?)\};", js, re.S)
+    assert render_block is not None
+    render_pages = set(re.findall(r'"([a-z]+/[a-z]+)":', render_block.group(1)))
+    assert html_pages == render_pages
+    for required in ("analyze/poll", "analyze/sawtooth", "compare/khronos", "comply/validate"):
+        assert required in html_pages
+    assert '"pdev"' not in js or "pdev:" in js

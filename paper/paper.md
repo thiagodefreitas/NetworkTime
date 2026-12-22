@@ -84,25 +84,31 @@ are detected from content, and third-party packages can add parsers, estimators 
 through Python entry points without changing `ntpstats`. Text logs larger than 256 MB are read
 in blocks with bounded memory.
 
-The statistics follow NIST SP 1065 [@riley2008]: overlapping and modified Allan, time, Hadamard,
-total and Theo deviations and MTIE, with confidence intervals from the exact equivalent degrees of
-freedom of the discrete power-law model [@greenhall2003] and per-τ noise identification from the
-lag-1 autocorrelation [@riley2004]. Irregular logs are placed on a grid without interpolating
-across gaps, because interpolation would invent the very noise being measured. Further modules
-fit the power-law noise model with bootstrap intervals, compute spectra, separate the noise of
-three or more clocks with the N-cornered hat, predict holdover, compute time-error metrics with
-limits and masks, produce a UTC traceability audit that states its assumptions, and detect steps,
-frequency changes and route changes.
+The statistics follow NIST SP 1065 [@riley2008]: overlapping, modified, parabolic (PDEV),
+time, Hadamard, total and Theo deviations and MTIE, with confidence intervals from the exact
+equivalent degrees of freedom of the discrete power-law model [@greenhall2003] and per-τ noise
+identification from the lag-1 autocorrelation [@riley2004]. Irregular logs are placed on a grid
+without interpolating across gaps, because interpolation would invent the very noise being
+measured, and frequency-gap handling includes the Galleani–Sesia estimator. Further modules fit
+the power-law noise model with bootstrap intervals, compute spectra, separate the noise of three
+or more clocks with the N-cornered hat and Groslambert covariance (supporting normal and
+Wishart KLTS Bayesian intervals), predict holdover including thermal covariates, compute
+ITU-T G.8260 Amd. 1 PDV and time-error metrics with limits and masks, produce a UTC traceability
+audit that states its assumptions, calibrate path asymmetry, check uncertainty-bound coverage,
+and detect steps, frequency changes, route changes, cyclic asymmetry and clock consistency issues.
 
 The research bench separates three parts: a simulator with ground truth built on power-law noise
-generation [@kasdin1992]; an estimator interface with reference implementations (Kalman and RTS
-filters, the NTP clock filter and combining algorithms [@rfc5905], chrony-style regression, a
-feed-forward estimator and a Huygens-style convex-hull estimator [@geng2018], and closed-loop
-clock disciplines: ntpd's and NIST's LOCKCLOCK [@levine2020]); and a scorer that
-reports error statistics for every estimator on the same scenarios. Scenarios can replay the
-per-direction delays extracted from a real capture under a simulated clock, and a PTP module
-simulates chains of boundary clocks with linuxptp-style servos against time-error budgets.
-Simulations are seeded, so a benchmark is reproducible from its scenario file.
+generation [@kasdin1992], correlated/heavy-tailed path queueing, thermal drift and attack
+injection; an estimator interface with reference implementations (Kalman and RTS filters, the NTP
+clock filter and combining algorithms [@rfc5905], chrony-style regression, a feed-forward
+estimator, a Huygens-style convex-hull estimator [@geng2018], and closed-loop single- and
+multi-source clock disciplines: ntpd, chrony, Statime, Khronos and NIST's LOCKCLOCK
+[@levine2020]); and a scorer that reports error and bound-coverage statistics for every
+estimator on the same scenarios. Scenarios can replay the per-direction delays extracted from a
+real capture under a simulated clock, and a PTP module simulates chains of boundary and
+transparent clocks (E2E or P2P, optional SyncE assist, G.8273.2 classes A–D) with linuxptp-style
+servos against time-error budgets and IEEE 802.1AS worst-case bounds. Simulations are seeded, so
+a benchmark is reproducible from its scenario file.
 
 Three trade-offs shaped the design. Depending only on numpy keeps the package installable
 everywhere, including in the browser through Pyodide, at the cost of writing some numerical
@@ -125,8 +131,8 @@ comparable. Concretely, it provides:
   independent GNSS PPS reference that it logs but does not use, and checks the clock's error,
   the daemon's own error bound and each server's correctness interval;
 - an open dataset: a monthly interoperability run from GitHub-hosted runners measures public
-  NTP, NTS, NTPv5 and Roughtime servers, and each release, archived on Zenodo with this data, is
-  citable;
+  NTP, NTS, NTPv5 and Roughtime servers (with pool-robustness, provider-concentration and
+  Khronos analyses), and each release, archived on Zenodo with this data, is citable;
 - a benchmark in which a new estimator is compared with reference algorithms on the same
   simulated and replayed scenarios, with ground truth;
 - executable notebooks that run in continuous integration and serve as worked examples.

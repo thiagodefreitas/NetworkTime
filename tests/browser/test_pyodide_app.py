@@ -10,6 +10,7 @@ import functools
 import glob
 import json
 import os
+import shutil
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
@@ -22,6 +23,25 @@ pytestmark = pytest.mark.skipif(os.environ.get("NTPSTATS_BROWSER_TEST") != "1",
 FILES = ["loopstats.2012", "peerstats.example", "chrony-tracking.log", "ptp-capture.pcapng"]
 
 
+def _launch_chromium(p, **kw):
+    env_exe = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    if env_exe:
+        kw.setdefault("executable_path", env_exe)
+    else:
+        exe = glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")
+        if exe:
+            kw.setdefault("executable_path", exe[0])
+    try:
+        return p.chromium.launch(**kw)
+    except Exception:
+        if "executable_path" in kw:
+            raise
+        fallback = shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
+        if not fallback:
+            raise
+        return p.chromium.launch(executable_path=fallback, **kw)
+
+
 @pytest.fixture(scope="module")
 def page():
     sync_api = pytest.importorskip("playwright.sync_api")
@@ -30,14 +50,11 @@ def page():
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     kw = {}
-    exe = glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")
-    if exe:
-        kw["executable_path"] = exe[0]
     proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
     if proxy:
         kw["proxy"] = {"server": proxy, "bypass": "127.0.0.1,localhost"}
     with sync_api.sync_playwright() as p:
-        browser = p.chromium.launch(**kw)
+        browser = _launch_chromium(p, **kw)
         pg = browser.new_page()
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))

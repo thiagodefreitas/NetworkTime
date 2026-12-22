@@ -10,15 +10,15 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 const PALETTE = ["#3b82f6", "#f97316", "#10b981", "#e11d48", "#8b5cf6", "#eab308", "#06b6d4", "#64748b"];
-const KIND_LABEL = { adev: "ADEV", oadev: "OADEV", mdev: "MDEV", tdev: "TDEV", hdev: "HDEV", totdev: "TOTDEV", mtot: "MTOT", ttot: "TTOT", htot: "HTOT", theo1: "Theo1", theobr: "TheoBR", theoh: "TheoH", mtie: "MTIE", tierms: "TIErms" };
-const KIND_COLOR = { adev: PALETTE[5], oadev: PALETTE[0], mdev: PALETTE[1], tdev: PALETTE[2], hdev: PALETTE[4], totdev: PALETTE[6], mtot: "#0f766e", ttot: "#134e4a", htot: "#7c3aed", theo1: PALETTE[7], theobr: "#374151", theoh: "#9333ea", mtie: PALETTE[3], tierms: "#a16207" };
+const KIND_LABEL = { adev: "ADEV", oadev: "OADEV", mdev: "MDEV", tdev: "TDEV", hdev: "HDEV", pdev: "PDEV", totdev: "TOTDEV", mtot: "MTOT", ttot: "TTOT", htot: "HTOT", theo1: "Theo1", theobr: "TheoBR", theoh: "TheoH", mtie: "MTIE", tierms: "TIErms" };
+const KIND_COLOR = { adev: PALETTE[5], oadev: PALETTE[0], mdev: PALETTE[1], tdev: PALETTE[2], hdev: PALETTE[4], pdev: "#0284c7", totdev: PALETTE[6], mtot: "#0f766e", ttot: "#134e4a", htot: "#7c3aed", theo1: PALETTE[7], theobr: "#374151", theoh: "#9333ea", mtie: PALETTE[3], tierms: "#a16207" };
 const TIME_KINDS = new Set(["tdev", "ttot", "mtie", "tierms"]);
 const NOISE = { "2": "white PM", "1": "flicker PM", "0": "white FM", "-1": "flicker FM", "-2": "RW FM" };
 
 const WORKSPACES = {
-  analyze: { label: "Analyze", pages: [["overview", "Overview"], ["offset", "Offset"], ["stability", "Stability"], ["distribution", "Distribution"], ["network", "Network"], ["spectrum", "Spectrum"], ["holdover", "Holdover"], ["events", "Events"]] },
-  compare: { label: "Compare", pages: [["table", "Side by side"], ["fleet", "Fleet"], ["reference", "Against a reference"], ["hat", "Cornered hat"]] },
-  comply: { label: "Comply", pages: [["timeerror", "Time error"], ["audit", "Audit"]] },
+  analyze: { label: "Analyze", pages: [["overview", "Overview"], ["offset", "Offset"], ["stability", "Stability"], ["distribution", "Distribution"], ["network", "Network"], ["spectrum", "Spectrum"], ["holdover", "Holdover"], ["events", "Events"], ["poll", "Poll advisor"], ["sawtooth", "Sawtooth"]] },
+  compare: { label: "Compare", pages: [["table", "Side by side"], ["fleet", "Fleet"], ["reference", "Against a reference"], ["hat", "Cornered hat"], ["khronos", "Khronos"]] },
+  comply: { label: "Comply", pages: [["timeerror", "Time error"], ["audit", "Audit"], ["validate", "Validate"]] },
   lab: { label: "Lab", pages: [["simulate", "Simulate"], ["bench", "Bench"], ["chain", "PTP chain"]] },
   live: { label: "Live", pages: [["monitor", "Monitor"]] },
 };
@@ -426,9 +426,9 @@ function stepPage(delta) {
 const RENDER = {
   "analyze/overview": renderOverview, "analyze/offset": renderOffset, "analyze/stability": renderStability,
   "analyze/distribution": renderDistribution, "analyze/network": renderNetwork, "analyze/spectrum": renderSpectrum,
-  "analyze/holdover": renderHoldover, "analyze/events": renderEventsPage,
-  "compare/table": renderCompareTable, "compare/fleet": renderFleet, "compare/reference": renderReference, "compare/hat": renderHat,
-  "comply/timeerror": renderTimeErrorPage, "comply/audit": renderAudit,
+  "analyze/holdover": renderHoldover, "analyze/events": renderEventsPage, "analyze/poll": renderPoll, "analyze/sawtooth": renderSawtooth,
+  "compare/table": renderCompareTable, "compare/fleet": renderFleet, "compare/reference": renderReference, "compare/hat": renderHat, "compare/khronos": renderKhronos,
+  "comply/timeerror": renderTimeErrorPage, "comply/audit": renderAudit, "comply/validate": renderValidate,
   "lab/simulate": () => {}, "lab/bench": renderBenchForm, "lab/chain": () => {}, "live/monitor": renderLive,
 };
 
@@ -688,9 +688,14 @@ async function renderSpectrum(fresh) {
 }
 
 async function renderHoldover(fresh) {
+  const tempSel = $("#ho-temp"), prevTemp = tempSel.value;
+  const tempOthers = state.datasets.filter((d) => d.id !== state.active);
+  tempSel.innerHTML = `<option value="">none</option>` + tempOthers.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join("");
+  if (tempOthers.some((d) => d.id === prevTemp)) tempSel.value = prevTemp;
   let r;
   try {
-    r = await api(`/api/holdover/${state.active}?${params({ horizon: $("#ho-horizon").value, limit: $("#ho-limits").value, model: $("#ho-model").value, source: $("#ho-source").value })}`);
+    const swing = $("#ho-temp-swing").value;
+    r = await api(`/api/holdover/${state.active}?${params({ horizon: $("#ho-horizon").value, limit: $("#ho-limits").value, model: $("#ho-model").value, source: $("#ho-source").value, temperature: tempSel.value || undefined, temp_swing: swing || undefined })}`);
   } catch (e) {
     $("#ho-cards").innerHTML = card("Holdover prediction unavailable", "–", esc(e.message));
     dropChart("holdover"); $("#chart-holdover").innerHTML = "";
@@ -699,6 +704,10 @@ async function renderHoldover(fresh) {
   if (!fresh()) return;
   const cards = [card("Frequency at loss", `${fmtNum(r.frequency * 1e9, 4)} ppb`, `fit over ${fmtDur(r.window)}`),
     card("Drift", `${fmtNum(r.drift * 86400e9, 3)} ppb/day`, r.meta.drift_in_mean ? "shifts the mean TIE" : "not significant")];
+  if (r.meta && r.meta.thermal) {
+    const th = r.meta.thermal;
+    cards.push(card("Thermal tempco", `${fmtNum(th.tempco * 1e9, 3)} ppb/K`, `±${fmtNum(th.tempco_se * 1e9, 3)} · R² ${fmtNum(th.r2, 3)}`));
+  }
   for (const [lim, tt] of Object.entries(r.limits || {})) cards.push(card(`within ${fmtSec(+lim)}`, tt.envelope ? fmtDur(tt.envelope) : `> ${fmtDur(r.t[r.t.length - 1])}`, `${Math.round(r.ci * 100)} % envelope; expected ${tt.mean ? fmtDur(tt.mean) : "beyond horizon"}`));
   $("#ho-cards").innerHTML = cards.join("");
   const hiAbs = r.lo.map((v, i) => Math.max(Math.abs(v), Math.abs(r.hi[i])));
@@ -751,7 +760,11 @@ async function renderNetwork(fresh) {
     card("Near floor", `${(s.floor_fraction * 100).toFixed(1)} %`, `within ${fmtSec(s.cluster_width)} of floor`),
     card("Offset σ", fmtSec(s.offset_all_std), `floor packets only: ${fmtSec(s.offset_at_floor_std)}`),
     card("Asymmetry indicator", fmtSec(s.asymmetry_indicator), `offset/delay corr ${fmtNum(s.offset_delay_correlation, 2)}`),
-  ].concat(p.timestamping ? [card("Time stamps", esc(p.timestamping.split(",")[0].replace("hardware both ways ", "")), `hardware both ways · ${esc(p.timestamping.split(", ").slice(1).join(", "))}`)] : []).join("");
+  ].concat(p.pdv ? [
+    card("PDV floor (robust)", fmtSec(p.pdv.robust_floor), `${p.pdv.windows} windows`),
+    card("PDV p1 (median)", fmtSec(p.pdv.percentile_pdv_median), `band mean ${fmtSec(p.pdv.band_mean_median)}`),
+    card("5% cluster range", fmtSec(p.pdv.cluster_range_median), `${p.pdv.exceptional_windows} exceptional window(s)`),
+  ] : []).concat(p.timestamping ? [card("Time stamps", esc(p.timestamping.split(",")[0].replace("hardware both ways ", "")), `hardware both ways · ${esc(p.timestamping.split(", ").slice(1).join(", "))}`)] : []).join("");
   const q = p.wedge.q, mid = p.wedge.offset.length ? median(p.wedge.offset.slice(0, 50)) : 0;
   makeChart("wedge", $("#chart-wedge"), {
     series: [{ label: "queueing", value: (u, v) => fmtSec(v) }, { label: "offset", stroke: c, paths: () => null, points: { show: true, size: 3, fill: c + "aa", stroke: c + "aa" }, value: (u, v) => fmtSec(v) },
@@ -784,7 +797,7 @@ async function renderNetwork(fresh) {
 }
 function median(a) { const b = a.filter((v) => v != null).sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : 0; }
 
-const EVENT_LABEL = { phase_step: "Phase step", spike: "Spike", frequency_change: "Frequency change", delay_floor_change: "Delay-floor change", leap_smear: "Leap smear" };
+const EVENT_LABEL = { phase_step: "Phase step", spike: "Spike", frequency_change: "Frequency change", delay_floor_change: "Delay-floor change", leap_smear: "Leap smear", cyclic_asymmetry: "Cyclic asymmetry", clock_consistency: "Clock consistency" };
 async function renderEventsPage(fresh) {
   const r = await api(`/api/events/${state.active}?${params()}`);
   if (!fresh()) return;
@@ -806,6 +819,186 @@ async function renderEventsPage(fresh) {
     updateRangeChip();
     go("analyze/offset");
   }));
+}
+
+async function renderPoll(fresh) {
+  const r = await tryApi(`/api/poll/${state.active}?${params({ target: $("#po-target").value, model: $("#po-model").value, ci: $("#po-ci").value })}`);
+  if (!fresh()) return;
+  if (r.__error) {
+    dropChart("poll"); $("#chart-poll").innerHTML = "";
+    $("#po-cards").innerHTML = card("Poll advisor unavailable", "–", esc(r.__error));
+    $("#po-table").innerHTML = "";
+    $("#po-note").textContent = "";
+    return;
+  }
+  $("#po-cards").innerHTML = [
+    card("Recommended", r.recommended != null ? fmtDur(r.recommended) : "none", r.target != null ? `for ≤ ${fmtSec(r.target)}` : "no target set", r.target != null ? (r.recommended != null ? "pass" : "fail") : ""),
+    card("Model", esc(r.model), `${Math.round(r.ci * 100)} % bound`),
+    card("Intervals tested", String(r.intervals.length), r.intervals.length ? `${fmtDur(r.intervals[0])} – ${fmtDur(r.intervals[r.intervals.length - 1])}` : "–"),
+  ].join("");
+  if (!r.intervals.length) {
+    dropChart("poll"); $("#chart-poll").innerHTML = "";
+    $("#po-table").innerHTML = "";
+    $("#po-note").textContent = "Not enough samples to test candidate poll intervals.";
+    return;
+  }
+  const rows = r.intervals.map((iv, i) => {
+    const isRec = r.recommended != null && iv === r.recommended;
+    const within = r.target != null ? r.error[i] <= r.target : null;
+    const status = isRec ? `<td class="pass">recommended</td>` : within === true ? `<td class="pass">within target</td>` : within === false ? `<td class="fail">over target</td>` : "<td>–</td>";
+    return `<tr><td>${fmtDur(iv)}</td><td>${fmtSec(r.error[i])}</td><td>${fmtSec(Math.abs(r.mean[i]))}</td><td>${r.samples[i]}</td>${status}</tr>`;
+  }).join("");
+  $("#po-table").innerHTML = `<table><tr><th>Poll interval</th><th>${Math.round(r.ci * 100)} % bound</th><th>|mean TIE|</th><th>Samples</th><th>Status</th></tr>${rows}</table>`;
+  if (r.intervals.length < 2) {
+    dropChart("poll"); $("#chart-poll").innerHTML = "";
+    $("#po-note").textContent = "Only one candidate poll interval fits this dataset's length; showing summary and table only.";
+    return;
+  }
+  const data = [r.intervals, r.error, r.mean.map((v) => Math.abs(v) || null)];
+  const series = [
+    { label: "poll interval", value: (u, v) => (v == null ? "–" : tauFmt(v)) },
+    { label: `${Math.round(r.ci * 100)} % bound`, stroke: PALETTE[3], width: 2, points: { show: true, size: 5, fill: PALETTE[3] }, value: (u, v) => fmtSec(v) },
+    { label: "|mean TIE|", stroke: PALETTE[0], width: 1.5, points: { show: false }, value: (u, v) => fmtSec(v) },
+  ];
+  if (r.target != null) {
+    data.push(r.intervals.map(() => r.target));
+    series.push({ label: `target ${fmtSec(r.target)}`, stroke: css("--bad"), width: 1.2, dash: [6, 4], points: { show: false } });
+  }
+  makeChart("poll", $("#chart-poll"), {
+    series, scales: { x: { time: false, distr: 3 }, y: { distr: 3 } },
+    axes: [axis({ label: "poll interval T", values: logVals(tauAxis) }), axis({ label: "error before next poll [s]", size: 72, values: logVals((v) => fmtSec(v, 2)) })],
+  }, data);
+  $("#po-note").textContent = "Predicted error just before the next poll as a function of poll interval, estimated from the dataset's noise model.";
+}
+
+async function renderSawtooth(fresh) {
+  const sel = $("#sw-ubx"), prev = sel.value;
+  const others = state.datasets.filter((d) => d.id !== state.active);
+  sel.innerHTML = `<option value="">embedded qErr column</option>` + others.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join("");
+  if (others.some((d) => d.id === prev)) sel.value = prev;
+  const r = await tryApi(`/api/sawtooth/${state.active}?${params({ ubx: sel.value, sign: $("#sw-sign").value })}`);
+  if (!fresh()) return;
+  if (r.__error) {
+    for (const k of ["sw-offset", "sw-tdev"]) { dropChart(k); $(`#chart-${k}`).innerHTML = ""; }
+    $("#sw-cards").innerHTML = card("Sawtooth correction unavailable", "–", esc(r.__error));
+    $("#sw-note").textContent = "";
+    return;
+  }
+  const m = r.meta || {};
+  $("#sw-cards").innerHTML = [
+    card("Matched PPS", String(m.matched ?? "–"), `${m.unmatched ?? 0} unmatched`),
+    card("qErr sign", m.qerr_sign != null ? (m.qerr_sign > 0 ? "+1" : "−1") : "–", esc(m.sign_choice || "")),
+    card("ΔRMS before", fmtSec(m.diff_rms_before)),
+    card("ΔRMS after", fmtSec(m.diff_rms_after), m.diff_rms_before ? `${Math.round(100 * (m.diff_rms_after / m.diff_rms_before))} % of raw` : ""),
+  ].join("");
+  makeChart("sw-offset", $("#chart-sw-offset"), {
+    series: [{}, { label: "uncorrected", stroke: PALETTE[1], width: 1, value: (u, v) => fmtSec(v) }, { label: "corrected", stroke: PALETTE[0], width: 1.4, value: (u, v) => fmtSec(v) }],
+    scales: { x: { time: true } }, axes: [axis(), axis({ label: "offset [s]", size: 70, values: logVals((v) => fmtSec(v, 2)) })],
+  }, [r.t, r.raw, r.corrected]);
+  const tb = (r.stability_before || []).find((x) => x.kind === "tdev");
+  const ta = (r.stability_after || []).find((x) => x.kind === "tdev");
+  if (tb && ta && tb.taus.length && ta.taus.length) {
+    makeChart("sw-tdev", $("#chart-sw-tdev"), {
+      series: [{ label: "τ", value: (u, v) => (v == null ? "–" : tauFmt(v)) },
+        { label: "TDEV before", stroke: PALETTE[1], width: 1.5, points: { show: true, size: 4, fill: PALETTE[1] }, value: (u, v) => fmtSec(v) },
+        { label: "TDEV after", stroke: PALETTE[0], width: 1.8, points: { show: true, size: 4, fill: PALETTE[0] }, value: (u, v) => fmtSec(v) }],
+      scales: { x: { time: false, distr: 3 }, y: { distr: 3 } },
+      axes: [axis({ label: "τ", values: logVals(tauAxis) }), axis({ label: "TDEV [s]", size: 70, values: logVals((v) => fmtSec(v, 2)) })],
+    }, uPlot.join([[tb.taus, tb.dev], [ta.taus, ta.dev]]));
+  } else {
+    dropChart("sw-tdev"); $("#chart-sw-tdev").innerHTML = "";
+  }
+  $("#sw-note").textContent = "Applies the receiver's quantization error (qErr) message to remove the GNSS PPS sawtooth.";
+}
+
+async function renderKhronos(fresh) {
+  const ids = selectedIds();
+  if (ids.length < 3) {
+    dropChart("khronos"); $("#chart-khronos").innerHTML = "";
+    $("#kh-cards").innerHTML = "";
+    $("#kh-table").innerHTML = "";
+    $("#kh-note").textContent = `Tick ${3 - ids.length} more dataset${ids.length === 2 ? "" : "s"} in the list: Khronos needs three or more peer series.`;
+    return;
+  }
+  const r = await tryApi(`/api/khronos?${new URLSearchParams({ ids: ids.join(","), w: $("#kh-w").value, h: $("#kh-h").value })}`);
+  if (!fresh()) return;
+  if (r.__error) {
+    dropChart("khronos"); $("#chart-khronos").innerHTML = "";
+    $("#kh-cards").innerHTML = card("Khronos unavailable", "–", esc(r.__error));
+    $("#kh-table").innerHTML = "";
+    return;
+  }
+  const s = r.summary || {};
+  $("#kh-cards").innerHTML = [
+    card("Khronos RMS", fmtSec(s.khronos_rms), `m = ${r.m} of ${r.names.length}`),
+    card("Guard RMS", fmtSec(s.guard_rms), `Khronos share ${fmtPct(s.khronos_share)}`),
+    card("RFC 5905 RMS", fmtSec(s.rfc5905_rms), "baseline combine"),
+    card("Alarms", String(s.alarm_count ?? 0), `${s.takeover_count ?? 0} takeover(s)`),
+  ].join("");
+  if (!r.t || r.t.length < 2) {
+    dropChart("khronos"); $("#chart-khronos").innerHTML = "";
+    $("#kh-cards").innerHTML = card("Khronos unavailable", "–", "not enough overlapping samples across the selected peer datasets");
+    $("#kh-table").innerHTML = "";
+    $("#kh-note").textContent = "Select three or more peer datasets that overlap in time.";
+    return;
+  }
+  makeChart("khronos", $("#chart-khronos"), {
+    series: [{},
+      { label: "RFC 5905", stroke: PALETTE[1], width: 1.2, value: (u, v) => fmtSec(v) },
+      { label: "Khronos", stroke: PALETTE[0], width: 1.4, value: (u, v) => fmtSec(v) },
+      { label: "Khronos guard", stroke: PALETTE[2], width: 1.8, value: (u, v) => fmtSec(v) }],
+    scales: { x: { time: true } }, axes: [axis(), axis({ label: "combined offset [s]", size: 70, values: logVals((v) => fmtSec(v, 2)) })],
+  }, [r.t, r.rfc5905, r.khronos, r.guard]);
+  $("#kh-table").innerHTML = `<table><tr><th>Method</th><th>RMS</th><th>Alarms / takeovers</th></tr>
+    <tr><td>Khronos (RFC 9523)</td><td>${fmtSec(s.khronos_rms)}</td><td>${s.alarm_count ?? 0}</td></tr>
+    <tr><td>Khronos guard</td><td>${fmtSec(s.guard_rms)}</td><td>${s.takeover_count ?? 0} (${fmtPct(s.khronos_share)} active)</td></tr>
+    <tr><td>RFC 5905 combine</td><td>${fmtSec(s.rfc5905_rms)}</td><td>–</td></tr></table>`;
+  $("#kh-note").textContent = `RFC 9523 Khronos with w = ${fmtSec(r.w)} and H = ${fmtSec(r.h)} over ${r.names.length} selected peer datasets.`;
+}
+
+async function renderValidate(fresh) {
+  const me = dsById(state.active);
+  const overlaps = (d) => me && d.start < me.end && d.end > me.start;
+  const others = state.datasets.filter((d) => d.id !== state.active).sort((a, b) => overlaps(b) - overlaps(a));
+  const sel = $("#va-ref"), prev = sel.value;
+  sel.innerHTML = others.map((d) => `<option value="${d.id}">${esc(d.name)}${overlaps(d) ? "" : " (no overlap)"}</option>`).join("");
+  if (!others.length) {
+    $("#va-verdict").innerHTML = "";
+    $("#va-cards").innerHTML = card("Validate", "–", "load an independent reference dataset (e.g. GNSS PPS)");
+    $("#va-table").innerHTML = "";
+    return;
+  }
+  sel.value = others.some((d) => d.id === prev) ? prev : others[0].id;
+  const meas = [...state.compare].filter((id) => id !== state.active && id !== sel.value && dsById(id));
+  const r = await tryApi(`/api/validate/${state.active}?${params({ ref: sel.value, warmup: $("#va-warmup").value, calibrate: $("#va-calibrate").checked ? "1" : "", measurements: meas.join(",") })}`);
+  if (!fresh()) return;
+  if (r.__error) {
+    $("#va-verdict").innerHTML = "";
+    $("#va-cards").innerHTML = card("Validation unavailable", "–", esc(r.__error));
+    $("#va-table").innerHTML = "";
+    return;
+  }
+  const c = r.clock || {}, b = r.bound;
+  $("#va-verdict").innerHTML = verdict(!!r.passed, r.passed
+    ? `Validated against ${esc(r.ref_name)}: clock error RMS ${fmtSec(c.rms)}.`
+    : `Bound check failed against ${esc(r.ref_name)}${b ? ` (${b.violations} violation(s))` : ""}.`);
+  $("#va-cards").innerHTML = [
+    card("Bias", fmtSec(c.bias), `${r.samples} samples`),
+    card("RMS", fmtSec(c.rms), `p95 |x| ${fmtSec(c.p95_abs)}`),
+    card("max |error|", fmtSec(c.max_abs), fmtDur(r.span_s)),
+  ].concat(b ? [card("Bound violations", `${b.violations} / ${b.checked}`, `rate ${fmtPct(b.violation_rate)}`, b.violations ? "fail" : "pass")] : []).join("");
+  const sections = [];
+  if (r.servers && r.servers.length) {
+    sections.push(`<h3>Servers</h3><table><tr><th>Peer</th><th>Samples</th><th>Bias</th><th>σ</th><th>Within root dist.</th><th>Worst ratio</th></tr>${r.servers.map((v) => `<tr><td>${esc(v.peer || "–")}</td><td>${v.samples}</td><td>${fmtSec(v.bias)}</td><td>${fmtSec(v.std)}</td><td>${fmtPct(v.within_bound)}</td><td>${fmtNum(v.worst_ratio, 2)}</td></tr>`).join("")}</table>`);
+  }
+  if (r.calibration && r.calibration.length) {
+    sections.push(`<h3>Path asymmetry calibration</h3><table><tr><th>Peer</th><th>Asymmetry</th><th>± Half-width</th><th>Directive</th></tr>${r.calibration.map((row) => `<tr><td>${esc(row.peer || "–")}</td><td>${fmtSec(row.asymmetry)}</td><td>${fmtSec(row.half_width)}</td><td><code>${esc(row.chrony_directive || "–")}</code></td></tr>`).join("")}</table>`);
+  }
+  if (r.estimators && r.estimators.length) {
+    sections.push(`<h3>Estimators</h3><table><tr><th>Estimator</th><th>Peer</th><th>RMS</th><th>Bias</th><th>σ</th></tr>${r.estimators.map((e) => `<tr><td>${esc(e.estimator)}</td><td>${esc(e.peer || "–")}</td><td>${fmtSec(e.rms)}</td><td>${fmtSec(e.bias)}</td><td>${fmtSec(e.std)}</td></tr>`).join("")}</table>`);
+  }
+  $("#va-table").innerHTML = sections.join("");
+  $("#va-note").textContent = "Compares the active tracking dataset against an independent reference dataset (e.g. a noselect GNSS PPS refclock). Tick peer measurement datasets in the sidebar to include server, estimator, and asymmetry calibration checks.";
 }
 
 // ------------------------------------------------------- dynamic heat-map
@@ -942,7 +1135,7 @@ async function renderHat(fresh) {
     $("#hat-note").textContent = `Tick ${3 - ids.length} more dataset${ids.length === 2 ? "" : "s"} in the list: the cornered hat needs three or more sources measured against each other.`;
     return;
   }
-  const r = await api(`/api/hat?${new URLSearchParams({ ids: ids.join(","), method: $("#hat-method").value })}`);
+  const r = await api(`/api/hat?${new URLSearchParams({ ids: ids.join(","), method: $("#hat-method").value, ci_method: $("#hat-ci").value })}`);
   if (!fresh()) return;
   const names = r.names, tables = [], series = [{ label: "τ", value: (u, v) => (v == null ? "–" : tauFmt(v)) }], bands = [];
   names.forEach((n, i) => {
@@ -961,7 +1154,7 @@ async function renderHat(fresh) {
     const s = r.sources[n];
     return `<td class="${s.negative[k] ? "fail" : ""}" title="${s.negative[k] ? "negative variance estimate: not resolvable at this τ" : ""}">${fmtExp(s.adev[k])}</td>`;
   }).join("")}</tr>`).join("")}</table>`;
-  $("#hat-note").textContent = `${r.method === "gcov" ? "Groslambert covariance" : "N-cornered hat"} over the common span; bands are ${Math.round((r.ci || 0.683) * 100)} % intervals. Red cells: negative variance estimates (the source is too quiet to resolve at that τ).`;
+  $("#hat-note").textContent = `${r.method === "gcov" ? "Groslambert covariance" : "N-cornered hat"} over the common span; bands are ${Math.round((r.ci || 0.683) * 100)} % ${r.ci_method === "klts" ? "KLTS Bayesian" : "normal"} intervals. Red cells: negative variance estimates (the source is too quiet to resolve at that τ).`;
 }
 
 // ----- Comply ----------------------------------------------------------------
@@ -1057,10 +1250,13 @@ async function runBench() {
 }
 
 async function runChain() {
+  const tcRaw = $("#ch-tc").value.trim();
+  const tcHops = tcRaw ? tcRaw.split(",").map((x) => parseInt(x.trim(), 10)).filter((x) => isFinite(x)) : null;
   const body = {
     hops: +$("#ch-hops").value, servo: $("#ch-servo").value, sync_rate: +$("#ch-rate").value, duration: +$("#ch-dur").value,
     asymmetry_spread: parseTime($("#ch-asym").value) || 0, pdv: parseTime($("#ch-pdv").value) || null,
     kp: $("#ch-kp").value || null, ki: $("#ch-ki").value || null, cls: $("#ch-class").value, budget: parseTime($("#ch-budget").value) || 1.1e-6, seed: 1,
+    synce: $("#ch-synce").checked, delay_mechanism: $("#ch-delay").value, tc_hops: tcHops && tcHops.length ? tcHops : null,
   };
   $("#ch-verdict").innerHTML = `<p class="note">Simulating ${body.hops} boundary clocks…</p>`;
   const r = await api("/api/chain", { method: "POST", body });
@@ -1087,7 +1283,8 @@ async function runChain() {
     const h = r.per_hop[i];
     return `<tr><td>${n.node}</td><td>${fmtSec(h.asymmetry)}</td><td>${fmtSec(n.max_te)}</td><td>${fmtSec(Math.abs(n.cte))}</td><td>${fmtSec(n.dte_l_mtie)}</td><td>${fmtSec(n.dte_h_pp)}</td>${cell(h.hop, "max_te", h.max_te)}${cell(h.hop, "cte", Math.abs(h.cte))}${cell(h.hop, "dte_l_mtie", h.dte_l_mtie)}</tr>`;
   }).join("")}</table>`;
-  $("#ch-note").textContent = `${r.servo} servo at ${r.sync_rate} Sync/s; first ${fmtDur(r.warmup)} excluded (servo locking${r.lock_time > r.warmup ? `; these settings need about ${fmtDur(r.lock_time)}: run longer` : ""}). Red cells exceed the per-hop class limits. A model of linuxptp-style servos, not of a particular product.`;
+  const boundNote = r.ieee8021as_bound ? ` IEEE 802.1AS worst-case bound: ${fmtSec(r.ieee8021as_bound.worst_case_te)} (${fmtSec(r.ieee8021as_bound.per_hop_bound)}/hop).` : "";
+  $("#ch-note").textContent = `${r.servo} servo at ${r.sync_rate} Sync/s; first ${fmtDur(r.warmup)} excluded (servo locking${r.lock_time > r.warmup ? `; these settings need about ${fmtDur(r.lock_time)}: run longer` : ""}).${boundNote} Red cells exceed the per-hop class limits. A model of linuxptp-style servos, not of a particular product.`;
 }
 
 // ----- Live ------------------------------------------------------------------
@@ -1119,7 +1316,7 @@ function commands() {
   for (const [ws, w] of Object.entries(WORKSPACES)) for (const [p, label] of w.pages) cmds.push({ group: w.label, label, hint: `#/${ws}/${p}`, run: () => go(`${ws}/${p}`) });
   for (const d of state.datasets) cmds.push({ group: "Dataset", label: d.name, hint: `${d.format} · ${d.samples} pts`, run: () => selectDataset(d.id) });
   cmds.push({ group: "Action", label: "Open files…", hint: "O", run: () => $("#file-input").click() });
-  for (const p of ["internet", "lan", "congested", "route-change", "falseticker", "ptp-lan", "ptp-tc"]) cmds.push({ group: "Action", label: `Simulate ${p}`, hint: "Lab", run: () => simulate(p) });
+  for (const p of ["internet", "lan", "congested", "route-change", "falseticker", "ptp-lan", "ptp-tc", "pool-attack", "delay-attack", "cyclic-asymmetry"]) cmds.push({ group: "Action", label: `Simulate ${p}`, hint: "Lab", run: () => simulate(p) });
   // shown only when asked for ("format …"), so the dozens of formats do not crowd other results
   for (const o of $$("#format option")) cmds.push({ group: "Input format", label: `Format: ${o.textContent}`, hint: o.value, onlyFor: "format", run: () => { $("#format").value = o.value; toast(`Next files are read as ${o.textContent}`); } });
   cmds.push({ group: "Action", label: "Download HTML report of the active dataset", run: () => reportDownload() });
@@ -1224,8 +1421,9 @@ function init() {
     e.target.classList.toggle("on");
     render();
   });
-  for (const id of ["detrend", "outliers", "overlay", "aux", "taus", "ci", "slopes", "bins", "dyn", "noisefit", "sp-kind", "sp-method", "sp-carrier", "ho-horizon", "ho-limits", "ho-model", "ho-source",
-    "ref-select", "hat-method", "te-lpf", "te-win", "au-limit", "au-window", "au-ref", "au-asym",
+  for (const id of ["detrend", "outliers", "overlay", "aux", "taus", "ci", "slopes", "bins", "dyn", "noisefit", "sp-kind", "sp-method", "sp-carrier", "ho-horizon", "ho-limits", "ho-model", "ho-source", "ho-temp", "ho-temp-swing",
+    "po-target", "po-model", "po-ci", "sw-ubx", "sw-sign", "kh-w", "kh-h", "va-ref", "va-warmup", "va-calibrate",
+    "ref-select", "hat-method", "hat-ci", "te-lpf", "te-win", "au-limit", "au-window", "au-ref", "au-asym",
     "fl-offset", "fl-jitter", "fl-bound", "fl-age", "fl-window", "fl-mask"]) $(`#${id}`).addEventListener("change", render);
   $("#ov-target").addEventListener("change", (e) => {
     try { localStorage.setItem("ntpstats.target", e.target.value); } catch { /* storage may be unavailable */ }
