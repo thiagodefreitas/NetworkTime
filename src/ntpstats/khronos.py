@@ -240,23 +240,69 @@ def khronos_guard(series_list: Sequence[TimeSeries], ntp_servers: int = 4, m: in
     again. ``extra["khronos"]`` is 1 where Khronos is in control;
     ``meta["alarms"]`` lists when it took over.
     """
-    from .estimators import rfc5905_combine
+    from .estimators import _at, _clock_filter, rfc5905_combine
 
-    ntp = rfc5905_combine(list(series_list[: max(1, ntp_servers)]))
-    kh = khronos_combine(series_list, m=m, w=w, k=k, h=np.inf, max_rate=max_rate, every=every, seed=seed)
-    if len(kh) == 0:
+    if not series_list:
+        raise ValueError("khronos: no servers")
+    raw = [s.sorted() for s in series_list]
+    names = [_peer(s, i) for i, s in enumerate(raw)]
+    if len(set(names)) < len(names):
+        names = [f"{n}#{i}" for i, n in enumerate(names)]
+    ntp = rfc5905_combine(list(raw[: max(1, ntp_servers)]))
+    polls = [float(np.median(np.diff(s.t))) for s in raw if len(s) > 1]
+    poll = (float(np.median(polls)) if polls else 64.0) * max(1, int(every))
+    t0 = min(float(s.t[0]) for s in raw if len(s))
+    t1 = max(float(s.t[-1]) for s in raw if len(s))
+    stale = 4 * poll / max(1, int(every))
+    filt: Optional[List[np.ndarray]] = None
+    rnd = _rng(seed)
+    kh_t: List[float] = []
+    kh_x: List[float] = []
+    tk: Optional[float] = None
+    t_prev: Optional[float] = None
+    attacked = False
+    te = t0 + poll
+    while te <= t1 + 1e-9:
+        pool: Dict[str, Optional[float]] = {}
+        if attacked:
+            if filt is None:
+                filt = [_clock_filter(s) for s in raw]
+            for nm, f in zip(names, filt):
+                got = _at(f, te, stale)
+                pool[nm] = got[0] if got is not None else None
+        else:
+            for nm, s in zip(names, raw):
+                i = int(np.searchsorted(s.t, te, side="right")) - 1
+                pool[nm] = float(s.offset[i]) if i >= 0 and te - s.t[i] <= stale and np.isfinite(s.offset[i]) else None
+        err = max_rate * (te - t_prev) if t_prev is not None else 0.0
+        r = khronos_round(pool, m=m, w=w, k=k, tk=tk, err=err, seed=rnd)
+        if r.offset is not None:
+            kh_t.append(te)
+            kh_x.append(r.offset)
+            ni = int(np.searchsorted(ntp.t, te, side="right")) - 1
+            attacked = bool(ni >= 0 and abs(float(ntp.offset[ni]) - r.offset) > h)
+            tk, t_prev = r.offset, te
+        te += poll
+    if not kh_t:
         return TimeSeries(ntp.t, ntp.offset, name="khronos-guard", meta={"estimator": "khronos-guard", "alarms": []},
                           extra={"khronos": np.zeros(len(ntp))})
-    idx = np.searchsorted(kh.t, ntp.t, side="right") - 1
+    kh_ta = np.array(kh_t)
+    kh_xa = np.array(kh_x)
+    idx = np.searchsorted(kh_ta, ntp.t, side="right") - 1
     have = idx >= 0
     j = np.clip(idx, 0, None)
     # Between Khronos polls the Khronos offset is carried forward with the clock frequency it implies
     # (least squares over its last four polls), not with NTPv4's estimate, which may be the attacked one.
-    freq = np.zeros(len(kh))
-    for i in range(1, len(kh)):
+    # Before the second Khronos poll, seed freq[0] from the initial NTPv4 slope (clamped to +-500 ppm)
+    # so high-drift clocks do not falsely alarm during the second interval.
+    freq = np.zeros(len(kh_ta))
+    pre = ntp.t < kh_ta[0]
+    if pre.sum() >= 4 and np.ptp(ntp.t[pre]) > 0:
+        freq[0] = float(np.clip(np.polyfit(ntp.t[pre] - kh_ta[0], ntp.offset[pre], 1)[0], -500e-6, 500e-6))
+    for i in range(1, len(kh_ta)):
         a = max(0, i - 3)
-        freq[i] = np.polyfit(kh.t[a: i + 1] - kh.t[i], kh.offset[a: i + 1], 1)[0]
-    kx = np.where(have, kh.offset[j] + freq[j] * (ntp.t - kh.t[j]), np.nan)
+        freq[i] = np.polyfit(kh_ta[a: i + 1] - kh_ta[i], kh_xa[a: i + 1], 1)[0]
+    kx = np.where(have, kh_xa[j] + freq[j] * (ntp.t - kh_ta[j]), np.nan)
     # Khronos monitors NTPv4's clock constantly (RFC 9523 section 5.2) and takes over beyond H.
     take = have & (np.abs(ntp.offset - kx) > h)
     out = np.where(take, kx, ntp.offset)

@@ -156,7 +156,7 @@ def _unwrap(sec: np.ndarray) -> np.ndarray:
         return sec
     span = 10 ** len(str(int(np.max(np.abs(sec)))))
     back = np.diff(sec) < -span / 2
-    return sec + span * np.concatenate(([0], np.cumsum(back)))
+    return sec + span * np.concatenate((np.array([0]), np.cumsum(back)))
 
 
 def _phase(sec: np.ndarray, frac: np.ndarray, period: Optional[float]) -> Tuple[np.ndarray, float]:

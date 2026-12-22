@@ -109,9 +109,10 @@ def _port_id(b: bytes) -> str:
 
 
 def _auth(raw: bytes, mtype: int, length: int) -> bool:
-    off = _BODY.get(mtype)
-    if off is None:
+    off_opt = _BODY.get(mtype)
+    if off_opt is None:
         return False
+    off: int = off_opt
     while off + 4 <= length:
         tlv_type, tlv_len = struct.unpack_from("!HH", raw, off)
         if tlv_type in AUTH_TLVS:

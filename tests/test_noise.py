@@ -213,3 +213,15 @@ def test_holdover_backtest_and_cli(tmp_path, capsys):
                  "--min-holdover", "6h", "--json"]) == 3
     doc = json.loads(capsys.readouterr().out)[0]
     assert doc["min_holdover_met"] is False and doc["limits"]["1e-08"]["envelope"] < 6 * 3600
+
+
+def test_holdover_phase_from_frequency_survives_internal_gap():
+    t = T0 + 64.0 * np.arange(100)
+    keep = (np.arange(100) < 40) | (np.arange(100) >= 50)
+    freq = np.full(keep.sum(), 5.0)  # 5 ppm
+    s = TimeSeries(t[keep], np.zeros(keep.sum()), extra={"frequency": freq}, name="trk")
+    grid, x, tau0 = holdover.phase_from(s, source="frequency", max_gap=3.0)
+    assert tau0 == pytest.approx(64.0)
+    assert np.isnan(x[40:50]).all()
+    assert np.isfinite(x[50:]).all()
+    assert x[-1] == pytest.approx(5e-6 * (grid[-1] - grid[0]), rel=1e-6)

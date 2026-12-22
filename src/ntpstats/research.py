@@ -595,8 +595,10 @@ def _register() -> None:
 
     for fmt, fn, desc in (
         ("cggtts", parse_cggtts, "CGGTTS V2E GNSS time transfer (BIPM)"),
-        ("rinex-clock", parse_rinex_clock, "RINEX clock files (IGS .clk)"),
-        ("circular-t", parse_circular_t, "BIPM Circular T, UTC - UTC(k)"),
+        ("rinex-clock", lambda lines, name="rinex-clock": parse_rinex_clock(lines, name),
+         "RINEX clock files (IGS .clk)"),
+        ("circular-t", lambda lines, name="circular-t": parse_circular_t(lines, name),
+         "BIPM Circular T, UTC - UTC(k)"),
         ("ntppool", parse_ntppool, "NTP Pool monitor score logs"),
         ("interop", parse_interop, "ntpstats open interop dataset (JSON lines)"),
     ):

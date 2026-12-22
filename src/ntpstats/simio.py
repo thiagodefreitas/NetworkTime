@@ -271,4 +271,4 @@ def random_drift_phase(n: int, tau0: float, a_ppm: float, change_interval: float
     steps = rng.uniform(-a_ppm, a_ppm, int(k.max()) + 1) * 1e-6
     steps[0] = 0.0
     y = initial_ppm * 1e-6 + np.cumsum(steps)[k]
-    return np.concatenate(([0.0], np.cumsum(y[:-1] * tau0)))
+    return np.concatenate((np.array([0.0]), np.cumsum(y[:-1] * tau0)))

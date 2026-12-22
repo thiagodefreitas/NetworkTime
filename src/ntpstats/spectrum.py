@@ -49,7 +49,7 @@ class Spectrum:
 
 def _runs(ok: np.ndarray) -> List[tuple]:
     """(start, end) of runs of True."""
-    d = np.diff(np.concatenate(([0], ok.astype(int), [0])))
+    d = np.diff(np.concatenate((np.array([0]), ok.astype(int), np.array([0]))))
     return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)))
 
 
@@ -148,8 +148,8 @@ def frequency_psd(x: np.ndarray, tau0: float, **kw) -> Spectrum:
 def series_spectrum(series: TimeSeries, kind: str = "y", tau0: Optional[float] = None, max_gap: float = 3.0,
                     per_decade: Optional[int] = 10, **kw) -> Spectrum:
     """Spectrum of a :class:`TimeSeries` offset (resampled to a uniform grid; gaps stay gaps)."""
-    grid, x, tau0 = series.to_uniform(tau0=tau0, max_gap=max_gap)
-    sp = phase_psd(x, tau0, **kw) if kind == "x" else frequency_psd(x, tau0, **kw)
+    grid, x, dt = series.to_uniform(tau0=tau0, max_gap=max_gap)
+    sp = phase_psd(x, dt, **kw) if kind == "x" else frequency_psd(x, dt, **kw)
     if per_decade:
         sp = log_bins(sp, per_decade)
     sp.meta["name"] = series.name

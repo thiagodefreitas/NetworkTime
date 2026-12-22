@@ -66,3 +66,30 @@ def test_new_estimators_are_registered():
     av = E.available()
     assert "hull" in av and not av["hull"].multi
     assert "kalman-combine" in av and av["kalman-combine"].multi
+
+
+@pytest.mark.parametrize("name", ["regression", "feedforward", "kalman-dw"])
+def test_online_estimators_are_prefix_causal(name):
+    meas, _ = _linear_clock(n=250, seed=1)
+    cut = 180
+    full = E.run(name, meas)
+    prefix = E.run(name, TimeSeries(meas.t[:cut], meas.offset[:cut], extra={"delay": meas.extra["delay"][:cut]}))
+    np.testing.assert_allclose(full.offset[:cut], prefix.offset, rtol=1e-10, atol=1e-12)
+
+
+def test_kalman_gate_recovers_after_phase_step():
+    from ntpstats.filters import kalman
+
+    t = 1.7e9 + 16.0 * np.arange(300)
+    x = np.random.default_rng(2).normal(0.0, 1e-6, t.size)
+    x[150:] += 5e-3  # persistent 5 ms step (>> 5 sigma)
+    res = kalman(TimeSeries(t, x), gate=5.0, delay_weighting=False)
+    assert np.allclose(res.phase[160:], 5e-3, atol=2e-5)
+
+
+def test_rfc5905_combine_handles_zero_lambda():
+    t = 1.7e9 + 64.0 * np.arange(20)
+    s1 = TimeSeries(t, np.zeros(t.size), extra={"delay": np.zeros(t.size)}, meta={"peer": "a"})
+    s2 = TimeSeries(t, np.full(t.size, 0.0), extra={"delay": np.zeros(t.size)}, meta={"peer": "b"})
+    out = E.rfc5905_combine([s1, s2], dispersion=0.0)
+    assert np.isfinite(out.offset).all() and np.allclose(out.offset, 0.0)

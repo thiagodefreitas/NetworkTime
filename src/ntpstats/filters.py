@@ -61,7 +61,10 @@ def fit_noise(series: TimeSeries):
     avar = res.dev[ok] ** 2
     if tau.size >= 2:
         A = np.column_stack([3 / tau ** 2, 1 / tau, tau / 3])
-        w = 1 / avar  # relative least squares
+        if res.edf is not None:
+            w = np.sqrt(np.maximum(res.edf[ok], 1.0) / 2.0) / avar
+        else:
+            w = 1 / avar  # relative least squares
         coef = _nnls(A * w[:, None], avar * w)
         r, qp, qf = (max(float(c), 0.0) for c in coef)
     else:  # constant or degenerate data: fall back to tiny, positive defaults
@@ -80,6 +83,19 @@ def _nnls(A, b, iters=200):
     return x
 
 
+def _causal_delay_excess(delay: np.ndarray, window: int = 128) -> np.ndarray:
+    """Causal queueing delay excess: ``delay[k] - nanmin(delay[max(0, k-w+1):k+1])``."""
+    d = np.asarray(delay, dtype=float)
+    out = np.zeros(d.size, dtype=float)
+    w = max(1, int(window))
+    for k in range(d.size):
+        if not np.isfinite(d[k]):
+            continue
+        seg = d[max(0, k + 1 - w): k + 1]
+        out[k] = d[k] - float(np.nanmin(seg))
+    return out
+
+
 def kalman(
     series: TimeSeries,
     r: Optional[float] = None,
@@ -88,29 +104,37 @@ def kalman(
     smooth: bool = False,
     gate: Optional[float] = 5.0,
     delay_weighting: bool = True,
+    delay_window: int = 128,
 ) -> KalmanResult:
     """Run the two-state Kalman filter over ``series``.
 
-    Parameters default to :func:`fit_noise` estimates. ``gate`` rejects
-    measurements whose normalised innovation exceeds ``gate`` sigmas (popcorn
-    spikes from queueing delay); ``None`` disables gating. With
-    ``smooth=True`` an RTS backward pass gives the offline optimum.
+    Parameters default to :func:`fit_noise` estimates (fitted on an initial
+    prefix when ``smooth=False`` so the online filter stays causal, or on the
+    full series when ``smooth=True``). ``gate`` rejects isolated measurements
+    whose normalised innovation exceeds ``gate`` sigmas (popcorn spikes from
+    queueing delay); after three consecutive rejections the filter re-locks
+    to the new level so a step or route change cannot lock it out. ``None``
+    disables gating. With ``smooth=True`` an RTS backward pass gives the
+    offline optimum.
 
     If the series has a ``delay`` column and ``delay_weighting`` is true,
     each measurement's variance is inflated by ``((delay - min_delay)/2)^2``,
     the square of the worst-case error its queueing could cause, so
-    low-delay samples dominate (a soft version of NTP's clock filter).
+    low-delay samples dominate (a soft version of NTP's clock filter). When
+    ``smooth=False`` the minimum delay is taken over a causal sliding window
+    of ``delay_window`` samples.
     """
     s = series.sorted()
-    if len(s) < 3:
+    n = len(s)
+    if n < 3:
         raise ValueError("need at least 3 samples")
     if r is None or q_phase is None or q_freq is None:
-        fr, fqp, fqf = fit_noise(s)
+        s_fit = s if smooth else s.select(np.arange(min(n, 180)))
+        fr, fqp, fqf = fit_noise(s_fit)
         r = fr if r is None else r
         q_phase = fqp if q_phase is None else q_phase
         q_freq = fqf if q_freq is None else q_freq
 
-    n = len(s)
     t, z = s.t, s.offset
     xf = np.zeros((n, 2))
     Pf = np.zeros((n, 2, 2))
@@ -119,14 +143,21 @@ def kalman(
     Fs = np.zeros((n, 2, 2))
     innov = np.full(n, np.nan)
 
+    init_n = n if smooth else min(n, 32)
     slope = (z[min(n - 1, 10)] - z[0]) / max(t[min(n - 1, 10)] - t[0], 1e-9)
     x = np.array([z[0], slope])
-    P = np.diag([r * 10, (np.std(np.diff(z)) / max(np.median(np.diff(t)), 1e-9)) ** 2 + 1e-18])
+    P = np.diag([r * 10, (np.std(np.diff(z[:init_n])) / max(np.median(np.diff(t[:init_n])), 1e-9)) ** 2 + 1e-18])
     H = np.array([1.0, 0.0])
     rk = np.full(n, float(r))
     if delay_weighting and "delay" in s.extra and np.isfinite(s.extra["delay"]).any():
-        q = s.extra["delay"] - np.nanmin(s.extra["delay"])
-        rk = rk + np.where(np.isfinite(q), (q / 2) ** 2, 0.0)
+        if smooth:
+            q = s.extra["delay"] - np.nanmin(s.extra["delay"])
+            rk = rk + np.where(np.isfinite(q), (q / 2) ** 2, 0.0)
+        else:
+            q = _causal_delay_excess(s.extra["delay"], delay_window)
+            rk = rk + (q / 2) ** 2
+    rej = 0
+    eye2 = np.eye(2)
     for k in range(n):
         if k > 0:
             dt = t[k] - t[k - 1]
@@ -142,10 +173,19 @@ def kalman(
         e = z[k] - H @ x
         innov[k] = e
         if gate is None or k < 3 or abs(e) <= gate * np.sqrt(S):
+            rej = 0
             K = P @ H / S
             x = x + K * e
-            P = P - np.outer(K, H @ P)
+            i_kh = eye2 - np.outer(K, H)
+            P = i_kh @ P @ i_kh.T + rk[k] * np.outer(K, K)
             P = 0.5 * (P + P.T)
+        else:
+            rej += 1
+            if rej >= 3:
+                x = np.array([z[k], x[1]])
+                P = P.copy()
+                P[0, 0] = max(P[0, 0], e * e, rk[k])
+                rej = 0
         xf[k], Pf[k] = x, P
 
     if smooth:

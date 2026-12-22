@@ -85,3 +85,12 @@ def test_html_and_json_outputs(tmp_path, capsys):
     assert main(["audit", str(p), "--limit", "100us"]) == 3
     assert "FAIL" in capsys.readouterr().out
     assert "_t" not in public(audit(s, AuditConfig(limit=1.0)))
+
+
+def test_slow_poll_window_carryover_coverage():
+    t = 1.8e9 + np.arange(0, 12 * 3600, 1024.0)
+    s = TimeSeries(t, np.full(t.size, 10e-6), name="slow", extra={"delay": np.full(t.size, 100e-6)})
+    r = audit(s, AuditConfig(limit=1e-3, window=3600.0))
+    assert r["summary"]["coverage"] == pytest.approx(1.0)
+    assert all(w["status"] == "pass" for w in r["windows"])
+    assert r["summary"]["passed"]

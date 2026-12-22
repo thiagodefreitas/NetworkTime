@@ -245,3 +245,21 @@ def test_new_disciplines_are_bench_estimators():
 
     names = set(available())
     assert {"chrony", "ntpd-adaptive", "chrony-adaptive"} <= names
+
+
+def test_chrony_best_regression_handles_duplicate_timestamps():
+    from ntpstats.disciplines import _best_regression
+
+    x = np.zeros(10)
+    y = np.arange(10, dtype=float)
+    assert _best_regression(x, y, np.ones(10), 10, 0, 1) is None
+
+
+def test_levine_kalman_uses_voted_variance_scaling():
+    from ntpstats.disciplines import _vote_with_count
+
+    val, n_kept = _vote_with_count([1.0, 1.1, 0.9, 1.05, 9.0], sigma=0.1)
+    assert val is not None and n_kept == 4
+    s, _ = clock(freq=20e-6, noise=500e-6, hours=24, seed=9)
+    r = lockclock(s, kalman=True)
+    assert 0.0 < r.meta["gain"] <= 1.0

@@ -348,15 +348,15 @@ def _poll_adjust(st: _NtpdState, off: float, now: float) -> None:
 
 
 # ------------------------------------------------------------------ Levine (NIST)
-def _vote(x: List[float], sigma: float) -> Optional[float]:
+def _vote_with_count(x: List[float], sigma: float) -> Tuple[Optional[float], int]:
     """The five-point majority vote of Levine (2020), section 6: drop the extreme farther from its neighbour
     until the spread is below 3 sigma; None if three points still disagree."""
     v = sorted(x)
     while len(v) >= 3:
         if v[-1] - v[0] < 3 * sigma:
-            return float(np.mean(v))
+            return float(np.mean(v)), len(v)
         if len(v) == 3 and len(x) > 3:
-            return None
+            return None, 0
         a, b = v[-1] - v[-2], v[1] - v[0]
         if a > b:
             v = v[:-1]
@@ -365,8 +365,13 @@ def _vote(x: List[float], sigma: float) -> Optional[float]:
         else:
             v = v[1:-1]
     if len(v) and len(x) < 3:
-        return float(np.mean(v))
-    return None
+        return float(np.mean(v)), len(v)
+    return None, 0
+
+
+def _vote(x: List[float], sigma: float) -> Optional[float]:
+    """The five-point majority vote of Levine (2020), section 6."""
+    return _vote_with_count(x, sigma)[0]
 
 
 def lockclock(series: TimeSeries, cycle: float = 1024.0, k: float = 1.0, sigma: Optional[float] = None,
@@ -425,7 +430,7 @@ def lockclock(series: TimeSeries, cycle: float = 1024.0, k: float = 1.0, sigma: 
         buf = buf[-points:]
         if mode == "frequency" and prev_t is not None and t[i] - prev_t < cycle:
             continue
-        dx = _vote(buf, sigma)
+        dx, n_kept = _vote_with_count(buf, sigma)
         buf = []
         if dx is None:
             continue
@@ -445,9 +450,11 @@ def lockclock(series: TimeSeries, cycle: float = 1024.0, k: float = 1.0, sigma: 
         if T > 0:
             update_frequency(dx, T)
         if kalman:
+            # dx is the mean of n_kept voted samples, so its link-noise variance is sigma^2 / n_kept.
+            st2_eff = st2 / max(n_kept, 1)
             sq.append(dx * dx)
-            so2 = sigma_o ** 2 if sigma_o is not None else max(float(np.mean(sq)) - st2, 0.0)
-            gain = so2 / (so2 + st2) if so2 + st2 > 0 else 1.0
+            so2 = sigma_o ** 2 if sigma_o is not None else max(float(np.mean(sq)) - st2_eff, 0.0)
+            gain = so2 / (so2 + st2_eff) if so2 + st2_eff > 0 else 1.0
         corr = gain * dx  # Eq. 5 of the 2011 paper: the weighted time estimate (all of dx for LOCKCLOCK)
         rate = (ybar or 0.0) + max(-max_rate, min(max_rate, corr / cycle))
         prev_t, left = float(t[i]), dx - corr
@@ -494,9 +501,13 @@ def _best_regression(x: np.ndarray, y: np.ndarray, w: np.ndarray, n: int, m: int
     while True:
         ww = 1.0 / w[start:]
         W = ww.sum()
+        if W <= 0 or not np.isfinite(W):
+            return None
         u = (xs[start:] * ww).sum() / W
         ui = xs[start:] - u
         V = (ui * ui * ww).sum()
+        if V <= 0 or not np.isfinite(V):
+            return None
         b = (ys[start:] * ui * ww).sum() / V
         a = (ys[start:] * ww).sum() / W - b * u
         resid_start = max(n - (n - start) * RUNS_RATIO, -m)
@@ -574,7 +585,7 @@ def chrony_discipline(series: TimeSeries, maxpoll: Optional[int] = None, polltar
     updates = steps = used = 0
     hist: List[Tuple[float, float, float, float]] = []  # (t, y, delay, dispersion), runs samples first
     n_act = 0
-    fit = None  # (t_ref, intercept, slope) of the last regression, in the free clock's frame
+    fit: Optional[Tuple[float, float, float]] = None  # (t_ref, intercept, slope) of the last regression, in the free clock's frame
     std_dev, reg_skew = 4.0, WORST_FREQ_BOUND
     rejected = 0
     est = np.empty(n_all)
@@ -610,8 +621,8 @@ def chrony_discipline(series: TimeSeries, maxpoll: Optional[int] = None, polltar
             continue
         next_send = float(t[i]) + 2.0 ** poll
         used += 1
-        predicted = fit[1] + fit[2] * (t[i] - fit[0]) if fit is not None else None  # SST_PredictOffset
-        if maxdelaydevratio > 0 and n_act >= 6 and predicted is not None:  # test C, check_delay_dev_ratio()
+        predicted: Optional[float] = fit[1] + fit[2] * (t[i] - fit[0]) if fit is not None else None  # SST_PredictOffset
+        if maxdelaydevratio > 0 and n_act >= 6 and predicted is not None and fit is not None:  # test C, check_delay_dev_ratio()
             ago = float(t[i]) - fit[0]
             max_delta = std_dev * maxdelaydevratio + ago * (reg_skew + maxclockerror)
             delta = (float(delay[i]) - min(h[2] for h in hist[len(hist) - n_act:])) / 2.0

@@ -132,6 +132,25 @@ def _quality(series: TimeSeries) -> np.ndarray:
     return np.where(np.isfinite(d), (d - np.nanmin(d)) / 2, np.nanmax(d))
 
 
+def _causal_quality(series: TimeSeries, window: int = 128) -> np.ndarray:
+    """Causal per-sample queueing error bound: (delay[k] - min over last ``window``) / 2."""
+    d = series.extra.get("delay")
+    if d is None or not np.isfinite(d).any():
+        return np.zeros(len(series))
+    da = np.asarray(d, dtype=float)
+    out = np.zeros(da.size, dtype=float)
+    w = max(1, int(window))
+    last_max = 0.0
+    for k in range(da.size):
+        seg = da[max(0, k + 1 - w): k + 1]
+        if np.isfinite(da[k]):
+            out[k] = (da[k] - float(np.nanmin(seg))) / 2.0
+            last_max = max(last_max, out[k])
+        else:
+            out[k] = last_max
+    return out
+
+
 # ------------------------------------------------------- chrony-style regression
 def _runs(signs: np.ndarray) -> int:
     return int(1 + np.count_nonzero(signs[1:] != signs[:-1])) if signs.size else 0
@@ -162,17 +181,20 @@ def regression(series: TimeSeries, max_samples: int = 64, min_samples: int = 6,
     """
     s = series.sorted()
     t, x = s.t, s.offset
-    q = _quality(s)
-    if sigma is None:
-        sigma = max(float(np.median(np.abs(np.diff(x)))) / 4, 1e-9) if len(s) > 2 else 1e-6
-    w_all = 1.0 / (sigma ** 2 + q ** 2)
+    q = _causal_quality(s)
     out = np.empty(len(s))
     n_used = max_samples
     for k in range(len(s)):
+        if sigma is None:
+            wx = x[max(0, k + 1 - max_samples): k + 1]
+            sigma_k = max(float(np.median(np.abs(np.diff(wx)))) / 4, 1e-9) if wx.size > 2 else 1e-6
+        else:
+            sigma_k = sigma
         n_used = min(n_used + 1, max_samples, k + 1)
         while True:
             a = k + 1 - n_used
-            tt, xx, ww = t[a: k + 1] - t[k], x[a: k + 1], w_all[a: k + 1]
+            tt, xx, qq = t[a: k + 1] - t[k], x[a: k + 1], q[a: k + 1]
+            ww = 1.0 / (sigma_k ** 2 + qq ** 2)
             if n_used < 3:
                 out[k] = np.average(xx, weights=ww)
                 break
@@ -201,15 +223,18 @@ def feedforward(series: TimeSeries, rate_window: float = 6 * 3600, offset_window
     """
     s = series.sorted()
     t, x = s.t, s.offset
-    q = _quality(s)
-    if e_star is None:
-        e_star = max(float(np.percentile(q, 25)), 1e-9) if q.any() else 1e-6
-    good = q <= max(e_star, float(np.percentile(q, 20)))
+    q = _causal_quality(s)
     out = np.empty(len(s))
     rate = 0.0
     for k in range(len(s)):
         lo = np.searchsorted(t, t[k] - rate_window)
-        idx = np.flatnonzero(good[lo: k + 1]) + lo
+        qw = q[lo: k + 1]
+        if e_star is None:
+            es = max(float(np.percentile(qw, 25)), 1e-9) if qw.any() else 1e-6
+        else:
+            es = e_star
+        thr = max(es, float(np.percentile(qw, 20))) if qw.any() else es
+        idx = np.flatnonzero(qw <= thr) + lo
         if idx.size >= 2 and t[idx[-1]] - t[idx[0]] > 0:
             n4 = max(1, idx.size // 4)
             a, b = idx[:n4], idx[-n4:]
@@ -218,7 +243,7 @@ def feedforward(series: TimeSeries, rate_window: float = 6 * 3600, offset_window
                 rate = (x[b].mean() - x[a].mean()) / dt
         a = max(0, k + 1 - offset_window)
         pred = x[a: k + 1] + rate * (t[k] - t[a: k + 1])
-        w = np.exp(-((q[a: k + 1] / e_star) ** 2)) + 1e-12
+        w = np.exp(-((q[a: k + 1] / es) ** 2)) + 1e-12
         out[k] = np.average(pred, weights=w)
     return _like(s, t, out, "feedforward")
 
@@ -292,7 +317,7 @@ def rfc5905_combine(series_list: Sequence[TimeSeries], nmin: int = 1, maxclock: 
         if not chimers:
             continue
         surv = _cluster(chimers, maxclock)
-        w = np.array([1 / c[1] for c in surv])
+        w = np.array([1.0 / max(c[1], 1e-12) for c in surv])
         out_t.append(te)
         out_x.append(float(np.sum(w * np.array([c[0] for c in surv])) / w.sum()))
     ref = series_list[0]
@@ -436,7 +461,14 @@ def kalman_combine(series_list: Sequence[TimeSeries], nmin: int = 1, k_sigma: fl
         if len(s) < 4:
             continue
         kr = kalman(s, delay_weighting=True)
-        dmin = float(np.nanmin(s.extra["delay"])) if "delay" in s.extra else 0.0
+        if "delay" in s.extra and np.isfinite(s.extra["delay"]).any():
+            da = np.asarray(s.extra["delay"], dtype=float)
+            dmin = np.zeros(da.size, dtype=float)
+            for k in range(da.size):
+                seg = da[max(0, k - 127): k + 1]
+                dmin[k] = float(np.nanmin(seg)) if np.isfinite(seg).any() else 0.0
+        else:
+            dmin = np.zeros(len(s), dtype=float)
         filt.append((kr.t, kr.phase, kr.freq, kr.phase_sd, dmin))
     if not filt:
         raise ValueError("no source with enough samples")
@@ -451,7 +483,7 @@ def kalman_combine(series_list: Sequence[TimeSeries], nmin: int = 1, k_sigma: fl
                 continue
             off = ph[i] + fr[i] * (te - t[i])
             sig = max(float(sd[i]), 1e-12)
-            cands.append((off, k_sigma * sig + dmin / 2, sig))
+            cands.append((off, k_sigma * sig + float(dmin[i]) / 2, sig))
         if not cands:
             continue
         chimers = _intersect(cands, nmin)

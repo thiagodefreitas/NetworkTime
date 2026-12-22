@@ -166,8 +166,8 @@ def _nan_meansq(d: np.ndarray):
 def _window_sums(d: np.ndarray, m: int):
     """Sums of ``m`` consecutive values; windows containing NaN yield NaN."""
     bad = ~np.isfinite(d)
-    c = np.concatenate(([0.0], np.cumsum(np.where(bad, 0.0, d))))
-    cb = np.concatenate(([0], np.cumsum(bad)))
+    c = np.concatenate((np.array([0.0]), np.cumsum(np.where(bad, 0.0, d))))
+    cb = np.concatenate((np.array([0]), np.cumsum(bad)))
     s = c[m:] - c[:-m]
     s[(cb[m:] - cb[:-m]) > 0] = np.nan
     return s

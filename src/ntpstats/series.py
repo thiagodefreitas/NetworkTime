@@ -111,7 +111,7 @@ class TimeSeries:
         order = np.argsort(self.t, kind="stable")
         s = self.select(order)
         if len(s) > 1:
-            keep = np.concatenate(([True], np.diff(s.t) > 0))
+            keep = np.concatenate((np.array([True]), np.diff(s.t) > 0))
             if not keep.all():
                 s = s.select(keep)
         return s

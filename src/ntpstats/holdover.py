@@ -141,7 +141,7 @@ class _Predictor:
 
     def gamma(self, t: int) -> np.ndarray:
         g = self._gamma1(t)
-        return np.concatenate((g, [-self._q(t)])) if self.drift_mean else g
+        return np.concatenate((g, np.array([-self._q(t)]))) if self.drift_mean else g
 
     def drift(self, xs: np.ndarray) -> float:
         return float(self.b @ xs[self.W])
@@ -275,7 +275,15 @@ def phase_from(series: TimeSeries, source: str = "offset", tau0: Optional[float]
         tmp = TimeSeries(series.t, series.extra["frequency"], name=series.name)
         grid, f, tau0 = tmp.to_uniform(tau0=tau0, max_gap=max_gap)
         y = f * 1e-6
-        x = np.concatenate(([0.0], np.cumsum(np.where(np.isfinite(y[:-1]), y[:-1], np.nan) * tau0)))
+        finite = np.isfinite(y)
+        if finite.sum() >= 2 and not finite.all():
+            idx = np.flatnonzero(finite)
+            y_fill = np.interp(np.arange(y.size), idx, y[idx])
+        else:
+            y_fill = np.where(finite, y, 0.0)
+        x = np.concatenate((np.array([0.0]), np.cumsum(y_fill[:-1] * tau0)))
+        if not finite.all():
+            x[~finite] = np.nan
         return grid, x, tau0
     grid, x, tau0 = series.to_uniform(tau0=tau0, max_gap=max_gap)
     return grid, -x, tau0

@@ -45,8 +45,8 @@ def powerlaw_phase(n: int, alpha: int, sigma: float = 1.0, rng=None) -> np.ndarr
     w = rng.normal(0.0, sigma, n)
     if d == 0:
         return w
-    k = np.arange(1, n)
-    h = np.concatenate(([1.0], np.cumprod((d + k - 1) / k)))
+    k = np.arange(1, n, dtype=float)
+    h = np.concatenate((np.array([1.0]), np.cumprod((d + k - 1) / k)))
     size = 1 << int(np.ceil(np.log2(2 * n)))
     return np.fft.irfft(np.fft.rfft(w, size) * np.fft.rfft(h, size), size)[:n]
 
@@ -101,7 +101,11 @@ class ClockModel:
         if self.white_pm:
             x = x + rng.normal(0.0, self.white_pm, n)
         if self.flicker_fm_adev:
-            x = x + self.flicker_fm_adev * _unit_flicker_fm(n, tau0, rng)
+            from .noisefit import q_from_h
+
+            # For flicker FM (alpha = -1), ADEV = sqrt(2 ln 2 * h_{-1}).
+            h_m1 = self.flicker_fm_adev ** 2 / (2.0 * np.log(2.0))
+            x = x + powerlaw_phase(n, -1, float(np.sqrt(q_from_h(h_m1, -1, tau0))), rng)
         if self.flicker_pm:
             f = powerlaw_phase(n, 1, 1.0, rng)
             x = x + self.flicker_pm * (f - f.mean()) / (f.std() or 1.0)
@@ -110,15 +114,6 @@ class ClockModel:
             # y(t) = tempco * A * sin(w t)  ->  x(t) = tempco * A * (1 - cos(w t)) / w
             x = x + self.tempco * self.temp_amplitude * (1 - np.cos(w * rel)) / w
         return x
-
-
-def _unit_flicker_fm(n, tau0, rng):
-    """Flicker-FM phase scaled so that its ADEV floor is 1 (calibrated on the realisation)."""
-    f = powerlaw_phase(n, -1, 1.0, rng)
-    m = max(1, n // 16)
-    d = f[2 * m:] - 2 * f[m:-m] + f[:-2 * m]
-    adev = np.sqrt(np.mean(d * d) / 2) / (m * tau0) if d.size else 1.0
-    return f / (adev or 1.0)
 
 
 @dataclass
@@ -152,23 +147,22 @@ class PathModel:
     events: List[PathEvent] = field(default_factory=list)
 
     def sample(self, n: int, rng, rel: Optional[np.ndarray] = None) -> np.ndarray:
+        floor = self.floor(n, rel)
         q = rng.exponential(self.queue_mean, n) * (rng.random(n) < self.load)
-        d = self.base + q
         if self.events and rel is not None:
             for ev in self.events:
-                on = (rel >= ev.start) & (rel < ev.end)
-                if not on.any():
-                    continue
-                d = np.where(on, d + ev.base_delta, d)
                 if ev.queue_scale != 1.0 or ev.load is not None:
+                    on = (rel >= ev.start) & (rel < ev.end)
+                    if not on.any():
+                        continue
                     load = self.load if ev.load is None else ev.load
                     q2 = rng.exponential(self.queue_mean * ev.queue_scale, n) * (rng.random(n) < load)
-                    d = np.where(on, self.base + ev.base_delta + q2, d)
-        return d
+                    q = np.where(on, q2, q)
+        return floor + q
 
     def floor(self, n: int, rel: Optional[np.ndarray] = None) -> np.ndarray:
         """The queue-free delay (propagation, with route changes) at each sample."""
-        d = np.full(n, float(self.base))
+        d: np.ndarray = np.full(n, float(self.base))
         if self.events and rel is not None:
             for ev in self.events:
                 if ev.base_delta:
@@ -177,7 +171,7 @@ class PathModel:
 
     def loss_mask(self, rel: np.ndarray, rng) -> np.ndarray:
         """True where a packet on this path is lost because of an event."""
-        lost = np.zeros(rel.size, dtype=bool)
+        lost: np.ndarray = np.zeros(rel.size, dtype=bool)
         for ev in self.events:
             if ev.loss:
                 on = (rel >= ev.start) & (rel < ev.end)
@@ -335,14 +329,19 @@ def simulate_multi(sc: Scenario, name: str = "simulated"):
     """
     servers = sc.servers or [ServerSpec(name=name, forward=sc.forward, backward=sc.backward, noise=sc.server_noise,
                                         trace=sc.trace)]
+    from dataclasses import replace as _replace
+
     rng = np.random.default_rng(sc.seed)
     step = sc.poll / 4
     grid = np.arange(0.0, sc.duration + sc.poll, step) + 1.7e9
-    theta_grid = -sc.clock.phase(grid, rng)
+    smooth_clock = _replace(sc.clock, white_pm=0.0) if sc.clock.white_pm else sc.clock
+    theta_grid = -smooth_clock.phase(grid, rng)
     out = []
     for i, spec in enumerate(servers):
         t = np.arange(0.0, sc.duration, sc.poll) + 1.7e9 + (spec.stagger or i * min(1.0, sc.poll / (2 * len(servers))))
         theta = np.interp(t, grid, theta_grid)
+        if sc.clock.white_pm:
+            theta = theta - rng.normal(0.0, sc.clock.white_pm, t.size)
         out.append(_measure(t, t - grid[0], theta, spec, sc.loss, rng, f"{name} [{spec.name}]", **_protocol_options(sc)))
     truth = TimeSeries(grid, theta_grid, name=f"{name} (truth)", source_format="simulated")
     return out, truth
@@ -403,15 +402,15 @@ PRESETS: Dict[str, Scenario] = {
             ServerSpec("d", PathModel(base=12e-3), PathModel(base=12e-3, queue_mean=4e-3), step_at=12 * 3600, step=100e-3),
         ],
     ),
-    # Twelve servers; an attacker controls the first three and shifts them by +60 ms at 6 h. A client
+    # Twenty-four servers; an attacker controls the first three and shifts them by +60 ms at 6 h. A client
     # configured with the first four follows the attacker (three of its four agree); Khronos (RFC 9523)
-    # samples all twelve and its trimmed mean stays with the honest majority.
+    # samples random subsets of m=15 from all twenty-four and its trimmed mean stays with the honest majority.
     "pool-attack": Scenario(
         clock=ClockModel(flicker_fm_adev=3e-11),
         servers=[ServerSpec(f"evil{i}", PathModel(base=(5 + i) * 1e-3), PathModel(base=(5 + i) * 1e-3, queue_mean=2e-3),
                             step_at=6 * 3600, step=60e-3) for i in range(3)]
-        + [ServerSpec(f"s{i}", PathModel(base=(4 + 2 * i) * 1e-3, queue_mean=1e-3),
-                      PathModel(base=(4 + 2 * i) * 1e-3, queue_mean=2e-3)) for i in range(9)],
+        + [ServerSpec(f"s{i}", PathModel(base=(4 + (i % 9) * 2) * 1e-3, queue_mean=1e-3),
+                      PathModel(base=(4 + (i % 9) * 2) * 1e-3, queue_mean=2e-3)) for i in range(21)],
     ),
 }
 

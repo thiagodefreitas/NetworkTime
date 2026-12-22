@@ -250,9 +250,10 @@ def ntp_over_ptp(payload: bytes) -> Optional[Tuple[bytes, float, int]]:
     """``(ntp_message, ptp_correction_s, domain)`` if ``payload`` is a PTP event message with an RFC 10030 NTP TLV."""
     if len(payload) < 44 or payload[1] & 0x0F != 2:
         return None
-    off = _PTP_BODY.get(payload[0] & 0x0F)
-    if off is None:
+    off_opt = _PTP_BODY.get(payload[0] & 0x0F)
+    if off_opt is None:
         return None
+    off: int = off_opt
     end = min(struct.unpack_from("!H", payload, 2)[0], len(payload))
     while off + 4 <= end:
         ttype, tlen = struct.unpack_from("!HH", payload, off)

@@ -101,15 +101,20 @@ def _binseg(z: np.ndarray, sigma: float, thresh: float, min_seg: int) -> List[Tu
 def phase_steps(s: TimeSeries, k: float = 8.0, window: int = 5, trend_window: int = 31) -> List[Event]:
     """Jumps of the offset larger than ``k`` robust sigmas of the sample-to-sample changes.
 
-    Changes are measured against a rolling median of the local slope, so a
-    steady frequency error (or a leap smear) is not mistaken for steps.
+    Changes are measured against a rolling median of the local frequency slope
+    (per second, multiplied by each interval ``dt``), so a steady frequency
+    error, a leap smear, adaptive polling or a gap is not mistaken for steps.
     """
     x, t = s.offset, s.t
     if x.size < 2 * window + 2:
         return []
+    dt = np.diff(t)
+    pos = dt > 0
+    dt_med = float(np.nanmedian(dt[pos])) if pos.any() else 1.0
+    safe_dt = np.where(pos, dt, dt_med)
     d = np.diff(x)
-    slope = _rolling_median(d, trend_window)
-    r = d - slope
+    slope_s = _rolling_median(d / safe_dt, trend_window)
+    r = d - slope_s * safe_dt
     sigma = _mad(r)
     if not np.isfinite(sigma) or sigma == 0:
         sigma = float(np.std(r)) or 1e-30
@@ -119,11 +124,11 @@ def phase_steps(s: TimeSeries, k: float = 8.0, window: int = 5, trend_window: in
     for i in cand.tolist():  # plain ints
         if i - last < window:
             continue
-        sl = float(slope[i - 1])
+        sl = float(slope_s[i - 1])
         jb = np.arange(max(0, i - window), i)
         ja = np.arange(i, min(x.size, i + 1 + window))
-        pre = x[jb] + sl * (i - jb)  # extrapolated to sample i
-        post = x[ja] - sl * (ja - i)
+        pre = x[jb] + sl * (t[i] - t[jb])  # extrapolated to time t[i]
+        post = x[ja] - sl * (t[ja] - t[i])
         jump = float(x[i] - np.median(pre))
         level = float(np.median(post) - np.median(pre))
         if ja.size > 1 and abs(level) > 0.5 * abs(jump):
@@ -181,10 +186,21 @@ def delay_floor_changes(s: TimeSeries, block: int = 16, thresh: float = 5.0, min
     if nb < 2 * min_blocks:
         return []
     idx = np.arange(nb * block).reshape(nb, block)
+    blocks_d = dl[idx]
+    valid_blk = np.isfinite(blocks_d).any(axis=1)
+    if int(valid_blk.sum()) < 2 * min_blocks:
+        return []
+    blocks_d = blocks_d[valid_blk]
+    blocks_x = x[idx][valid_blk]
+    tb = t[idx[:, 0]][valid_blk]
     with np.errstate(all="ignore"):
-        mins = np.nanmin(dl[idx], axis=1)
-        offs = np.nanmedian(x[idx], axis=1)
-    tb = t[idx[:, 0]]
+        mins = np.nanmin(blocks_d, axis=1)
+        offs = np.nanmedian(blocks_x, axis=1)
+    ok = np.isfinite(mins) & np.isfinite(offs)
+    mins, offs, tb = mins[ok], offs[ok], tb[ok]
+    nb = mins.size
+    if nb < 2 * min_blocks:
+        return []
     sig = _mad(np.diff(mins)) / np.sqrt(2)
     floor = float(np.nanmedian(mins))
     if not np.isfinite(sig) or sig == 0:

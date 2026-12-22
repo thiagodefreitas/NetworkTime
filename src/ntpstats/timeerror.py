@@ -142,18 +142,18 @@ def time_error(
     taus="octave",
 ) -> TimeErrorResult:
     """Compute the time-error metrics of ``series`` (see the module docstring)."""
-    t, x, tau0 = series.to_uniform(tau0=tau0, max_gap=max_gap)
+    t, x, dt = series.to_uniform(tau0=tau0, max_gap=max_gap)
     te = np.asarray(x, dtype=float) if input_is_te else -np.asarray(x, dtype=float)
     ok = np.isfinite(te)
     if ok.sum() < 3:
         raise ValueError("need at least 3 samples")
     warnings = []
-    separable = tau0 <= 1.0 / (2.0 * lpf_hz)
+    separable = dt <= 1.0 / (2.0 * lpf_hz)
     if not separable:
-        warnings.append(f"sample interval {tau0:g} s is too long for a {lpf_hz:g} Hz filter: "
+        warnings.append(f"sample interval {dt:g} s is too long for a {lpf_hz:g} Hz filter: "
                         "dTE_L/dTE_H cannot be separated (sample at 1 Hz or faster)")
     cte = float(np.mean(te[ok]))
-    per = max(1, int(round(cte_window / tau0)))
+    per = max(1, int(round(cte_window / dt)))
     wins = []
     for i in range(0, te.size - per + 1, per):
         seg = te[i: i + per]
@@ -162,15 +162,15 @@ def time_error(
     if not wins:
         warnings.append(f"record shorter than one {cte_window:g} s cTE window; cTE is the whole-record mean")
     cw = np.array(wins, dtype=float).reshape(-1, 2)
-    tel = lowpass(te, tau0, lpf_hz, settle=SETTLE)
+    tel = lowpass(te, dt, lpf_hz, settle=SETTLE)
     dte_l = tel - cte
     dte_h = te - tel
     mt = td = None
     if np.isfinite(dte_l).sum() >= 4:
-        mt = compute(dte_l, tau0, "mtie", taus)
-        td = compute(dte_l, tau0, "tdev", taus, ci=0.683)
+        mt = compute(dte_l, dt, "mtie", taus)
+        td = compute(dte_l, dt, "tdev", taus, ci=0.683)
     return TimeErrorResult(
-        tau0=float(tau0), t=t, te=te, tel=tel, max_abs_te=float(np.max(np.abs(te[ok]))), cte=cte,
+        tau0=float(dt), t=t, te=te, tel=tel, max_abs_te=float(np.max(np.abs(te[ok]))), cte=cte,
         cte_window=float(cte_window), cte_windows=cw,
         max_abs_cte_window=float(np.max(np.abs(cw[:, 1]))) if len(cw) else abs(cte),
         max_abs_tel=float(np.nanmax(np.abs(tel))), dte_l_pp=_pp(dte_l),

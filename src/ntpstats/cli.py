@@ -1489,7 +1489,8 @@ def cmd_validate(args):
 def cmd_ui(args):
     from .web.server import serve
 
-    serve(args.files, host=args.host, port=args.port, open_browser=not args.no_browser, fmt=args.format)
+    serve(args.files, host=args.host, port=args.port, open_browser=not args.no_browser, fmt=args.format,
+          log_dir=args.log_dir)
 
 
 # -------------------------------------------------------------------- main
@@ -1952,6 +1953,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8123)
     s.add_argument("--no-browser", action="store_true")
+    s.add_argument("--log-dir", help="directory to confine monitor logs written from the UI (required on non-loopback binds)")
     s.set_defaults(func=cmd_ui)
     return p
 

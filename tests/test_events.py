@@ -100,3 +100,19 @@ def test_as_dict_and_summary():
     assert E.summary(ev) == {"phase_step": 1}
     d = ev[0].as_dict()
     assert d["kind"] == "phase_step" and d["unit"] == "s" and d["end"] is None
+
+
+def test_phase_steps_ignore_adaptive_poll_and_gap_under_drift():
+    rng = np.random.default_rng(1)
+    dts = np.concatenate([np.full(100, 64.0), np.array([1800.0]), np.full(100, 1024.0)])
+    t = 1.8e9 + np.concatenate(([0.0], np.cumsum(dts)))
+    x = 10e-6 * (t - t[0]) + rng.normal(0.0, 1e-6, t.size)
+    assert E.phase_steps(TimeSeries(t, x)) == []
+
+
+def test_delay_floor_changes_skips_nan_blocks():
+    t, x, extra = noisy(n=640, delay=0.020)
+    extra["delay"][240:280] = np.nan  # spans an entire 16-sample block
+    extra["delay"][400:] += 0.005
+    fl = E.delay_floor_changes(TimeSeries(t, x, extra=extra))
+    assert len(fl) == 1 and fl[0].magnitude == pytest.approx(0.005, rel=0.1)

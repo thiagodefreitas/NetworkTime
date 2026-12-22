@@ -54,8 +54,8 @@ import numpy as np
 from .series import TimeSeries
 
 #: estimators run by default: single-server ones per server, multi-server ones on all of them
-DEFAULT_ESTIMATORS = ("raw", "mindelay", "kalman-dw", "regression", "hull", "ntpd", "median", "rfc5905",
-                      "kalman-combine")
+DEFAULT_ESTIMATORS = ("raw", "mindelay", "kalman-dw", "regression", "hull", "ntpd", "chrony", "lockclock",
+                      "levine-kalman", "median", "rfc5905", "kalman-combine", "khronos", "khronos-guard")
 
 
 @dataclass
@@ -128,6 +128,7 @@ def _tracking_bound(tracking: TimeSeries, reference: TimeSeries, t0: float, max_
     x_upd = truth_at(reference, tr.t, max_gap)
     keep = tr.t >= t0
     self_est = _stats((tr.offset - x_upd)[keep])
+    skipped_gaps = 0
     if "max_error" in ex:
         # chrony.conf(5): the bound holds over the interval since the previous update
         bound = np.asarray(ex["max_error"], dtype=float)
@@ -135,7 +136,14 @@ def _tracking_bound(tracking: TimeSeries, reference: TimeSeries, t0: float, max_
         k = np.searchsorted(tr.t, r.t, side="left")  # the first update at or after each sample
         ok = (k >= 1) & (k < len(tr))
         k = k[ok]
-        x, b, times = r.offset[ok], bound[k] + ref_uncertainty, r.t[ok]
+        med_tr = float(np.median(np.diff(tr.t))) if len(tr) > 1 else math.inf
+        max_upd_gap = max(3600.0, 8.0 * med_tr) if math.isfinite(med_tr) else math.inf
+        no_gap = (tr.t[k] - tr.t[k - 1]) <= max_upd_gap
+        skipped_gaps = int(np.sum(~no_gap))
+        k = k[no_gap]
+        r_ok = r.offset[ok][no_gap]
+        r_tok = r.t[ok][no_gap]
+        x, b, times = r_ok, bound[k] + ref_uncertainty, r_tok
         ok2 = np.isfinite(x) & np.isfinite(b)
         x, b, times, k = x[ok2], b[ok2], times[ok2], k[ok2]
         source, unit, approximate = "max error over each update interval (tracking.log)", "samples", False
@@ -155,6 +163,7 @@ def _tracking_bound(tracking: TimeSeries, reference: TimeSeries, t0: float, max_
             "violated_updates": int(np.unique(k[viol]).size), "violation_rate": float(viol.mean()),
             "worst_ratio": float(np.nanmax(ratio)), "median_bound": float(np.median(b)),
             "median_abs_error": float(np.median(np.abs(x))),
+            "skipped_gap_samples": skipped_gaps,
             "violation_times": [float(v) for v in times[viol][:20]], "self_estimate": self_est}
 
 

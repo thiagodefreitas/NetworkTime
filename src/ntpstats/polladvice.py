@@ -55,11 +55,16 @@ def poll_advice(series: TimeSeries, target: Optional[float] = None, ci: float = 
     the clock applies between polls (``"frequency"`` or ``"drift"``), ``uncertainty`` the bootstrap noise
     models mixed into each prediction.
     """
-    from .holdover import phase_from, predict
+    from dataclasses import replace
+
+    from .holdover import _noise, phase_from, predict
 
     _, x, tau0 = phase_from(series, "offset")
+    if int(np.isfinite(x).sum()) < min_samples:
+        raise ValueError(f"the log has fewer than {min_samples} usable measurements")
+    nf = _noise(x, tau0, bootstrap=uncertainty)
     rows: List[tuple] = []
-    h0: Dict[int, float] = {}
+    h0 = dict(nf.h)
     m = 1
     while True:
         xd = x[::m]
@@ -67,9 +72,11 @@ def poll_advice(series: TimeSeries, target: Optional[float] = None, ci: float = 
         T = tau0 * m
         if n < min_samples or (max_interval is not None and T > max_interval * (1 + 1e-9)):
             break
-        r = predict(xd, T, T, model=model, ci=ci, points=8, uncertainty=uncertainty)
-        if m == 1:
-            h0 = dict(r.h)
+        # Rescale white-PM h_2 by m so per-sample link variance Q stays invariant on decimated grids.
+        h_m = {a: (v * m if a == 2 else v) for a, v in nf.h.items()}
+        sets_m = [{a: (v * m if a == 2 else v) for a, v in s.items()} for s in nf.samples]
+        nf_m = replace(nf, h=h_m, tau0=T, samples=sets_m)
+        r = predict(xd, T, T, model=model, ci=ci, points=8, noise=nf_m, uncertainty=0)
         i = int(np.argmin(np.abs(np.asarray(r.t) - T)))
         bound = float(max(abs(r.lo[i]), abs(r.hi[i])))
         rows.append((T, bound, float(r.mean[i]), float(r.sd[i]), n))

@@ -79,6 +79,7 @@ def test_estimators_registered():
 
 def test_pool_attack_khronos_resists_where_ntp_on_four_follows():
     meas, truth = simulate_multi(replace(PRESETS["pool-attack"], seed=1, duration=12 * 3600))
+    assert len(meas) == 24  # larger than M=15 so Khronos samples random subsets
     ntp4 = estimators.rfc5905_combine(meas[:4])
     assert score(ntp4, truth, 1800)["max_abs"] > 0.05  # three of its four servers lie by 60 ms
     kh = khronos_combine(meas)
@@ -88,6 +89,17 @@ def test_pool_attack_khronos_resists_where_ntp_on_four_follows():
     assert score(g, truth, 1800)["max_abs"] < 5e-3
     assert g.meta["alarms"] and g.meta["alarms"][0] >= meas[0].t[0] + 6 * 3600
     assert 0.3 < g.meta["khronos_share"] < 0.6
+
+
+def test_guard_no_false_alarm_on_high_drift_clock():
+    from dataclasses import replace as _replace
+
+    from ntpstats.simulate import ClockModel
+
+    sc = _replace(PRESETS["falseticker"], seed=4, duration=6 * 3600, clock=ClockModel(freq_offset=100e-6))
+    meas, _ = simulate_multi(sc)
+    g = khronos_guard(meas)
+    assert not g.meta["alarms"]
 
 
 def test_khronos_alarm_switches_to_clock_filter():

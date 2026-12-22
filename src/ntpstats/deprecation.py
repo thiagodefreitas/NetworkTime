@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import functools
 import warnings
-from typing import Any, Callable, Dict, Optional, Tuple, TypeVar
+from typing import Any, Callable, Dict, Optional, Tuple, TypeVar, cast
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -55,7 +55,7 @@ def deprecated(since: str, remove_in: str, use: Optional[str] = None) -> Callabl
 
             obj.__init__ = __init__  # type: ignore[misc]
             obj.__doc__ = _note(obj.__doc__, since, remove_in, use)
-            return obj
+            return cast(F, obj)
 
         @functools.wraps(obj)
         def inner(*args, **kwargs):

@@ -95,11 +95,22 @@ def components(s: TimeSeries, cfg: AuditConfig) -> Dict[str, Any]:
     ref = np.full(n, float(cfg.reference_uncertainty))
     if not cfg.reference_uncertainty:
         notes.append("Reference uncertainty is 0: set --reference-uncertainty for the top of the chain.")
-    return {"offset": np.abs(s.offset), "path": np.nan_to_num(path), "upstream": np.nan_to_num(upstream),
-            "reference": ref,
-            "rules": {"path": path_rule, "upstream": up_rule,
-                      "reference": f"{format_seconds(cfg.reference_uncertainty)} (user-supplied)"},
-            "notes": notes}
+    offset = np.abs(s.offset)
+    rules: Dict[str, str] = {
+        "path": path_rule,
+        "upstream": up_rule,
+        "reference": f"{format_seconds(cfg.reference_uncertainty)} (user-supplied)",
+    }
+    out: Dict[str, Any] = {"offset": offset, "path": np.nan_to_num(path), "upstream": np.nan_to_num(upstream),
+                           "reference": ref, "rules": rules, "notes": notes}
+    if s.source_format == "chrony-tracking":
+        if "max_error" in ex and np.isfinite(ex["max_error"]).any():
+            out["chrony_max_error"] = np.nan_to_num(np.abs(ex["max_error"]))
+            rules["bound"] = "max(offset + path + upstream, chrony max_error) + reference"
+        elif "remaining_corr" in ex and np.isfinite(ex["remaining_corr"]).any():
+            out["offset"] = offset + np.nan_to_num(np.abs(ex["remaining_corr"]))
+            rules["offset"] = "|offset| + |remaining_corr| (tracking.log)"
+    return out
 
 
 def audit(s: TimeSeries, cfg: AuditConfig, events: Optional[list] = None) -> Dict[str, Any]:
@@ -109,6 +120,8 @@ def audit(s: TimeSeries, cfg: AuditConfig, events: Optional[list] = None) -> Dic
         raise ValueError("need at least 2 samples")
     c = components(s, cfg)
     bound = c["offset"] + c["path"] + c["upstream"] + c["reference"]
+    if "chrony_max_error" in c:
+        bound = np.maximum(bound, c["chrony_max_error"] + c["reference"])
     t = s.t
     med = float(np.median(np.diff(t)))
     gapmax = cfg.max_gap * med
@@ -122,18 +135,19 @@ def audit(s: TimeSeries, cfg: AuditConfig, events: Optional[list] = None) -> Dic
         span_a, span_b = max(a, t[0]), min(b, t[-1] + cover[-1])
         length = max(span_b - span_a, 0.0)
         inw = (t >= a) & (t < b)
-        # clip each sample's coverage to the window
-        cov = float(np.sum(np.clip(np.minimum(t[inw] + cover[inw], b) - t[inw], 0, None)))
+        overlaps = (t < b) & (t + cover > a)
+        # clip each overlapping sample's coverage interval [t, t + cover) to [a, b)
+        cov = float(np.sum(np.clip(np.minimum(t[overlaps] + cover[overlaps], b) - np.maximum(t[overlaps], a), 0.0, None)))
         coverage = cov / length if length > 0 else 0.0
-        if inw.any() and np.any(~ok[inw]):
+        if overlaps.any() and np.any(~ok[overlaps]):
             status = "fail"
-        elif coverage >= cfg.min_coverage and inw.any():
+        elif coverage >= cfg.min_coverage and overlaps.any():
             status = "pass"
         else:
             status = "insufficient"
         windows.append({"start": a, "end": b, "samples": int(inw.sum()), "coverage": coverage,
-                        "max_bound": float(bound[inw].max()) if inw.any() else None,
-                        "max_abs_offset": float(c["offset"][inw].max()) if inw.any() else None,
+                        "max_bound": float(bound[overlaps].max()) if overlaps.any() else None,
+                        "max_abs_offset": float(c["offset"][overlaps].max()) if overlaps.any() else None,
                         "status": status})
     total = t[-1] + cover[-1] - t[0]
     monitored = float(cover.sum())

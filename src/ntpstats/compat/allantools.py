@@ -42,7 +42,7 @@ Result = Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 def frequency2phase(freqdata, rate: float) -> np.ndarray:
     """Integrate fractional frequency to phase (seconds), with ``x[0] = 0``."""
     y = np.asarray(freqdata, dtype=float)
-    return np.concatenate(([0.0], np.cumsum(y) / float(rate)))
+    return np.concatenate((np.array([0.0]), np.cumsum(y) / float(rate)))
 
 
 def phase2frequency(phase, rate: float) -> np.ndarray:

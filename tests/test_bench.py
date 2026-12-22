@@ -175,3 +175,42 @@ def test_bench_report():
     rows = run_bench(load_scenarios(["lan"]), ["raw", "mindelay"], seeds=[1], duration=1800, warmup=0)
     rep = _self_contained(bench_report(rows, summarize(rows), params={"seeds": [1]}))
     assert rep["meta"]["parameters"]["seeds"] == [1] and len(rep["meta"]["rows"]) == 2
+
+
+def test_overlapping_path_events_preserve_floor():
+    """Congestion overlapping an earlier route change must not erase its base_delta."""
+    pm = PathModel(
+        base=5e-3,
+        queue_mean=0.0,
+        load=0.0,
+        events=[
+            PathEvent(start=8 * 3600, base_delta=4e-3),
+            PathEvent(start=18 * 3600, end=21 * 3600, queue_scale=6, load=0.9),
+        ],
+    )
+    rel = np.arange(0, 24 * 3600, 64.0)
+    d = pm.sample(rel.size, np.random.default_rng(1), rel)
+    f = pm.floor(rel.size, rel)
+    assert np.allclose(d, f)
+    assert np.allclose(d[rel >= 8 * 3600], 9e-3)
+    assert np.allclose(d[(rel >= 18 * 3600) & (rel < 21 * 3600)], 9e-3)
+
+
+def test_simulate_multi_white_pm_is_independent_per_server():
+    sc = Scenario(
+        duration=4 * 3600,
+        poll=16.0,
+        seed=7,
+        clock=ClockModel(freq_offset=0.0, drift=0.0, white_fm_adev1=0.0, rw_fm_adev1=0.0, white_pm=1e-3),
+        servers=[
+            PRESETS["falseticker"].servers[0].__class__("a", PathModel(base=1e-3, queue_mean=0.0, load=0.0),
+                                                        PathModel(base=1e-3, queue_mean=0.0, load=0.0), noise=0.0),
+            PRESETS["falseticker"].servers[0].__class__("b", PathModel(base=1e-3, queue_mean=0.0, load=0.0),
+                                                        PathModel(base=1e-3, queue_mean=0.0, load=0.0), noise=0.0),
+        ],
+    )
+    ms, truth = simulate_multi(sc)
+    assert np.allclose(truth.offset, 0.0)
+    assert np.std(ms[0].offset) == pytest.approx(1e-3, rel=0.15)
+    assert np.std(ms[1].offset) == pytest.approx(1e-3, rel=0.15)
+    assert abs(np.corrcoef(ms[0].offset, ms[1].offset)[0, 1]) < 0.2

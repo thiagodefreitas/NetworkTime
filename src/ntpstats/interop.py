@@ -95,8 +95,7 @@ def read_stable32(
             raise ValueError("no timetags: pass tau0 (sample interval, seconds)")
         # MJD timetags are quantised (1e-11 day = 0.9 us): keep 6 significant digits
         tau0 = float(f"{np.median(np.diff(t)):.6g}")
-    if t is None:
-        t = np.arange(values.size, dtype=float) * float(tau0)
+    t_arr: np.ndarray = np.arange(values.size, dtype=float) * float(tau0) if t is None else t
     if data_type == "freq":
         # Stable32 marks gaps in frequency data with zeros. Integrate across a
         # gap with the mean frequency (so later phase stays close) but mark the
@@ -105,12 +104,12 @@ def read_stable32(
         fill = float(np.mean(values[~gap])) if (~gap).any() else 0.0
         y = np.where(gap, fill, values)
         # y[i] is the average over [t[i], t[i] + tau0): phase has one more point
-        values = np.concatenate(([0.0], np.cumsum(y * float(tau0))))
+        values = np.concatenate((np.array([0.0]), np.cumsum(y * float(tau0))))
         values[1:][gap] = np.nan
-        t = np.concatenate((t, [t[-1] + float(tau0)]))
+        t_arr = np.concatenate((t_arr, np.array([t_arr[-1] + float(tau0)])))
     label = name or (os.path.basename(source) if isinstance(source, (str, os.PathLike)) and "\n" not in str(source)
                      else "stable32")
-    return TimeSeries(t=t, offset=values, name=str(label), source_format=f"stable32-{data_type}",
+    return TimeSeries(t=t_arr, offset=values, name=str(label), source_format=f"stable32-{data_type}",
                       meta={"tau0": float(tau0), "data_type": data_type}).sorted()
 
 

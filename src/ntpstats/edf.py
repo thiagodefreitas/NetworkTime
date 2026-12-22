@@ -39,12 +39,13 @@ def _phase_filter(alpha: int, n: int) -> np.ndarray:
     d = (2 - alpha) / 2.0
     if d == 0:
         return np.ones(1)
-    k = np.arange(1, n)
-    return np.concatenate(([1.0], np.cumprod((d + k - 1) / k)))
+    k = np.arange(1, n, dtype=float)
+    return np.concatenate((np.array([1.0]), np.cumprod((d + k - 1) / k)))
 
 
 def _estimator_filter(kind: str, m: int):
     """Phase filter ``c`` and stride of each estimator's terms."""
+    c: np.ndarray
     if kind in ("adev", "oadev"):
         c = np.zeros(2 * m + 1)
         c[[0, m, 2 * m]] = (1.0, -2.0, 1.0)
@@ -54,7 +55,8 @@ def _estimator_filter(kind: str, m: int):
         c = np.zeros(3 * m)  # second difference at lag m, summed over m (MDEV)
         cs = np.cumsum(base)
         c[: 2 * m + 1] += cs
-        c[m: 3 * m] -= cs[: 2 * m] if m > 0 else 0
+        if m > 0:
+            c[m: 3 * m] -= cs[: 2 * m]
         c = c[: 3 * m]
     elif kind == "hdev":
         c = np.zeros(3 * m + 1)

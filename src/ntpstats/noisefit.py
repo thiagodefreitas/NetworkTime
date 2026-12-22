@@ -385,11 +385,11 @@ def fit_series(series, kinds: Sequence[str] = ("oadev",), spectrum: bool = False
     """:func:`fit_phase` on a :class:`TimeSeries` (resampled; ``detrend`` removes offset/frequency/drift)."""
     from .analysis import detrend as _detrend
 
-    grid, x, tau0 = series.to_uniform(tau0=tau0, max_gap=max_gap)
+    grid, x, dt = series.to_uniform(tau0=tau0, max_gap=max_gap)
     if detrend:
         ok = np.isfinite(x)
         x = x.copy()
         x[ok] = _detrend(grid[ok], x[ok], detrend)
-    nf = fit_phase(x, tau0, kinds, spectrum, ci, bootstrap, seed, alphas, drift=drift)
+    nf = fit_phase(x, dt, kinds, spectrum, ci, bootstrap, seed, alphas, drift=drift)
     nf.meta["name"] = series.name
     return nf

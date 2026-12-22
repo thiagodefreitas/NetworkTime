@@ -74,6 +74,8 @@ class Store:
         self.monitor_id: Optional[str] = None
         self.monitor_log: List[str] = []
         self.masks: Dict[str, object] = {}
+        self.log_dir: Optional[str] = None
+        self.remote_exposed: bool = False
 
     def add(self, s: TimeSeries) -> str:
         with self.lock:
@@ -617,7 +619,19 @@ def api_monitor_start(body):
         raise ValueError("no server given")
     api_monitor_stop({})
     with STORE.lock:
-        out = body.get("log") or None
+        raw_log = body.get("log") or None
+        out: Optional[str] = None
+        if raw_log:
+            if STORE.log_dir:
+                base = os.path.realpath(STORE.log_dir)
+                cand = os.path.realpath(os.path.join(base, os.path.basename(str(raw_log))))
+                if not cand.startswith(base + os.sep):
+                    raise ValueError("monitor log path must stay inside --log-dir")
+                out = cand
+            elif STORE.remote_exposed:
+                raise ValueError("writing monitor logs from the UI requires --log-dir when listening on a non-loopback address")
+            else:
+                out = str(raw_log)
         if source in LOCAL_SOURCES:
             from ..sources import NUMERIC_EXTRAS, LocalWatch
 
@@ -945,14 +959,17 @@ def serve(
     port: int = 8123,
     open_browser: bool = True,
     fmt: str = "auto",
+    log_dir: Optional[str] = None,
 ):
     for path in files:
         for s in load(path, fmt=fmt):
             STORE.add(s)
+    STORE.log_dir = os.path.abspath(log_dir) if log_dir else None
+    STORE.remote_exposed = host not in ("127.0.0.1", "localhost", "::1")
     server_cls = _ServerV6 if ":" in host else _Server  # IPv6 literal -> AF_INET6
     httpd = server_cls((host, port), Handler)
     httpd.daemon_threads = True
-    if host not in ("127.0.0.1", "localhost", "::1"):
+    if STORE.remote_exposed:
         # Explicitly exposed: accept any Host header (DNS-rebinding protection is
         # only meaningful for loopback binds); the custom-header CSRF check stays.
         httpd.any_host = host in ("0.0.0.0", "::")

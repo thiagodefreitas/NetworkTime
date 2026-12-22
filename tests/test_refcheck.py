@@ -81,3 +81,18 @@ def test_cli(campaign, capsys):
     neg = ["validate", p["refclocks"], "--negate-reference", "--warmup", "30m", "-e", "none", "--json"]
     assert main(neg) == 0
     assert json.loads(capsys.readouterr().out)["clock"]["bias"] == pytest.approx(-d["clock"]["bias"])
+
+
+def test_default_estimators_and_tracking_gap_skip(tmp_path):
+    from ntpstats.refcheck import DEFAULT_ESTIMATORS
+
+    assert {"chrony", "lockclock", "levine-kalman", "khronos", "khronos-guard"} <= set(DEFAULT_ESTIMATORS)
+    p = synthetic_campaign(str(tmp_path), hours=4, seed=5, falseticker=False)
+    ref = load(p["refclocks"])[0]
+    tr = load(p["tracking"])[0]
+    # Remove 2 hours of tracking updates in the middle to simulate a daemon outage.
+    t0 = tr.t[0]
+    keep = (tr.t < t0 + 3600) | (tr.t >= t0 + 3 * 3600)
+    tr_gap = tr.select(keep)
+    r = validate(ref, tr_gap, estimators=None)
+    assert r.bound is not None and r.bound["skipped_gap_samples"] > 0

@@ -86,3 +86,19 @@ def test_health_endpoint(ids):
     assert st == 200 and h["verdict"] == "ok" and h["target"] == 1.0 and h["offset_p95_abs"] <= h["offset_max_abs"]
     st, h = call("GET", f"/api/health/{ids[0]}?target=1e-12")
     assert h["verdict"] == "fail" and h["usage"] > 1
+
+
+def test_monitor_log_path_restricted_on_remote_expose(tmp_path):
+    orig_dir, orig_remote = S.STORE.log_dir, S.STORE.remote_exposed
+    try:
+        S.STORE.log_dir = None
+        S.STORE.remote_exposed = True
+        st, err = call("POST", "/api/monitor/start", {"source": "chrony", "interval": 60, "log": "/tmp/evil.csv"})
+        assert st == 400 and "log-dir" in err["error"]
+        S.STORE.log_dir = str(tmp_path)
+        st, ok = call("POST", "/api/monitor/start", {"source": "chrony", "interval": 60, "log": "../../escape.csv"})
+        assert st == 200
+        call("POST", "/api/monitor/stop", {})
+        assert not (tmp_path.parent.parent / "escape.csv").exists()
+    finally:
+        S.STORE.log_dir, S.STORE.remote_exposed = orig_dir, orig_remote
