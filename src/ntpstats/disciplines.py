@@ -95,7 +95,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, Dict, List, Optional, Tuple
+from typing import Deque, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -702,6 +702,233 @@ def chrony_discipline(series: TimeSeries, maxpoll: Optional[int] = None, polltar
     return TimeSeries(t, est, name=f"{s.name} (chrony)", source_format=s.source_format, meta=meta, extra=extra)
 
 
+def chrony_multi_discipline(
+    series_list: Sequence[TimeSeries],
+    corrtimeratio: float = 3.0,
+    maxupdateskew: float = 1000e-6,
+    maxslewrate: float = 83333e-6,
+    makestep: Optional[Tuple[float, int]] = (1.0, 3),
+    max_samples: int = CHRONY_MAX_SAMPLES,
+) -> TimeSeries:
+    """Multi-source chrony-style discipline in closed loop.
+
+    Maintains a per-source regression register, intersects source correctness
+    intervals (RFC 5905 / Marzullo) to discard falsetickers, combines surviving
+    sources by inverse variance, and drives chrony's skew-weighted frequency and
+    correction-rate slewing clock.
+    """
+    from .estimators import _intersect
+
+    if not series_list:
+        raise ValueError("chrony-multi: no servers")
+    raw = [s.sorted() for s in series_list]
+    ns = len(raw)
+    max_samples = max(1, min(int(max_samples), CHRONY_MAX_SAMPLES))
+    events: List[Tuple[float, int, float, float, float]] = []
+    for j, s in enumerate(raw):
+        d_arr = np.abs(np.asarray(s.extra.get("delay", np.zeros(len(s))), dtype=float))
+        p_arr = np.abs(np.asarray(s.extra.get("dispersion", np.zeros(len(s))), dtype=float))
+        for i in range(len(s)):
+            if np.isfinite(s.offset[i]):
+                events.append((float(s.t[i]), j, float(s.offset[i]),
+                               float(d_arr[i]) if np.isfinite(d_arr[i]) else 0.0,
+                               float(p_arr[i]) if np.isfinite(p_arr[i]) else 0.0))
+    events.sort(key=lambda e: e[0])
+    if not events:
+        return TimeSeries(np.array([]), np.array([]), name="chrony-multi", meta={"estimator": "chrony-multi"})
+
+    hists: List[List[Tuple[float, float, float, float]]] = [[] for _ in range(ns)]
+    n_acts = [0] * ns
+    fits: List[Optional[Tuple[float, float, float, float, float, float]]] = [None] * ns  # (t_ref, a, b, off_sd, skew, dmin)
+    precision = 2.0 ** -20
+
+    c = F = R = r = 0.0
+    now = events[0][0]
+    slew_end = now
+    corr_rate = 0.0
+    our_skew = 1.0
+    last_update: Optional[float] = None
+    updates = steps = 0
+
+    def reslew() -> None:
+        nonlocal r, slew_end
+        if abs(R) < 1e-9:
+            r, slew_end = 0.0, now
+            return
+        dur = min(max(corr_rate / abs(R), MIN_SLEW), MAX_SLEW)
+        rate = max(-maxslewrate, min(maxslewrate, R / dur))
+        r = rate
+        slew_end = now + min(max(R / rate, MIN_SLEW), MAX_SLEW)
+
+    def advance(to: float) -> None:
+        nonlocal c, R, r, now
+        while r and to >= slew_end:
+            c += (F + r) * (slew_end - now)
+            R -= r * (slew_end - now)
+            now, r = slew_end, 0.0
+            reslew()
+        c += (F + r) * (to - now)
+        R -= r * (to - now)
+        now = to
+
+    out_t: List[float] = []
+    out_x: List[float] = []
+    for te, j, yi, di, pi in events:
+        advance(te)
+        h = hists[j]
+        na = n_acts[j]
+        if na and na >= max_samples:
+            h, na = _prune(h, na, 1)
+        h.append((te, yi, di, pi))
+        na += 1
+        m = len(h) - na
+        arr = np.array(h)
+        xb = arr[:, 0] - arr[-1, 0]
+        dist = 0.5 * arr[m:, 2] + arr[m:, 3]
+        dmin = float(dist.min())
+        sd = (float(np.median(dist)) - dmin) / 0.7
+        sd = min(max(sd, precision), dmin) if dmin > 0 else precision
+        dmin_p = dmin + precision
+        wts = np.where(dist > dmin_p, (1.0 + (dist - dmin_p) / max(sd, 1e-300)) ** 2, 1.0)
+        reg = _best_regression(xb, arr[:, 1], wts, na, m, min(1, max_samples))
+        if reg is not None:
+            aj, bj, sb0, sb1, start, dof, _var = reg
+            skew_j = min(max(sb1 * (T_COEF[dof - 1] if dof <= 40 else 3.5), MIN_SKEW), MAX_SKEW)
+            if start:
+                h, na = _prune(h, na, start)
+            fits[j] = (te, aj, bj, max(sb0, precision), skew_j, dmin)
+        else:
+            fits[j] = (te, yi, F, 4.0, WORST_FREQ_BOUND, dmin)
+        hists[j], n_acts[j] = h, na
+
+        cands = []
+        for fj in fits:
+            if fj is None:
+                continue
+            t_ref, aj, bj, sb0, skew_j, dmin_j = fj
+            if te - t_ref > 4 * 3600.0:
+                continue
+            proj = aj + bj * (te - t_ref)
+            lam = dmin_j / 2.0 + 3.0 * min(sb0, 0.1) + 1e-3
+            cands.append((proj, lam, (bj, sb0, skew_j, dmin_j)))
+        if cands:
+            chimers = _intersect(cands, 1)
+            if chimers:
+                ws = np.array([1.0 / max(ch[2][1] ** 2 + (ch[2][3] / 2.0) ** 2, 1e-18) for ch in chimers])
+                wsum = float(ws.sum())
+                a = float(np.sum(ws * np.array([ch[0] for ch in chimers])) / wsum)
+                b = float(np.sum(ws * np.array([ch[2][0] for ch in chimers])) / wsum)
+                off_sd = float(math.sqrt(1.0 / wsum))
+                skew = float(min(ch[2][2] for ch in chimers))
+                interval = 0.0 if last_update is None else te - last_update
+                last_update = te
+                mf = b - F
+                gain = 0.0 if abs(skew) > maxupdateskew else 3 * our_skew ** 2 / (3 * our_skew ** 2 + skew ** 2)
+                gain = min(max(gain, 0.0), 1.0)
+                ef = gain * mf
+                extra_skew = math.sqrt(ef ** 2 * (1 - gain) + (mf - ef) ** 2 * gain)
+                our_skew = max(our_skew + gain * (skew - our_skew) + extra_skew, MIN_SKEW)
+                offset = a - (c + R)
+                updates += 1
+                F += ef
+                if makestep is not None and updates <= makestep[1] and abs(offset) > makestep[0]:
+                    c += offset + R
+                    R, r, slew_end = 0.0, 0.0, now
+                    steps += 1
+                else:
+                    R += offset
+                    corr_rate = corrtimeratio * 0.5 * off_sd * interval
+                    reslew()
+        out_t.append(te)
+        out_x.append(c)
+
+    return TimeSeries(
+        np.array(out_t),
+        np.array(out_x),
+        name="chrony-multi",
+        source_format=raw[0].source_format,
+        meta={"estimator": "chrony-multi", "servers": ns, "frequency": F, "skew": our_skew, "steps": steps},
+    )
+
+
+def statime_discipline(
+    series_list: Sequence[TimeSeries],
+    k_sigma: float = 3.0,
+    step_threshold: float = 0.128,
+    max_freq: float = MAXFREQ,
+) -> TimeSeries:
+    """Closed-loop ntpd-rs / Statime 2.0 discipline: per-source Kalman, intersection, bounded PI slew."""
+    from .estimators import _intersect
+    from .filters import kalman
+
+    if not series_list:
+        raise ValueError("statime: no servers")
+    filt = []
+    for s in series_list:
+        ss = s.sorted()
+        if len(ss) < 4:
+            continue
+        kr = kalman(ss, delay_weighting=True)
+        if "delay" in ss.extra and np.isfinite(ss.extra["delay"]).any():
+            da = np.asarray(ss.extra["delay"], dtype=float)
+            dmin = np.zeros(da.size, dtype=float)
+            for k in range(da.size):
+                seg = da[max(0, k - 127): k + 1]
+                dmin[k] = float(np.nanmin(seg)) if np.isfinite(seg).any() else 0.0
+        else:
+            dmin = np.zeros(len(ss), dtype=float)
+        filt.append((kr.t, kr.phase, kr.freq, kr.phase_sd, dmin))
+    if not filt:
+        raise ValueError("no source with enough samples")
+    epochs = np.unique(np.concatenate([f[0] for f in filt]))
+    stale = 4.0 * max(float(np.median(np.diff(f[0]))) for f in filt)
+
+    c = 0.0
+    freq = 0.0
+    last_t = float(epochs[0])
+    out_t: List[float] = []
+    out_x: List[float] = []
+    steps = 0
+    for idx_e, te_val in enumerate(epochs):
+        te = float(te_val)
+        dt = te - last_t
+        if idx_e > 0:
+            c += freq * dt
+        last_t = te
+        cands = []
+        for t_arr, ph, fr, sd, dmin in filt:
+            i = int(np.searchsorted(t_arr, te, side="right")) - 1
+            if i < 0 or te - t_arr[i] > stale:
+                continue
+            off = float(ph[i] + fr[i] * (te - t_arr[i]))
+            sig = max(float(sd[i]), 1e-12)
+            cands.append((off, k_sigma * sig + float(dmin[i]) / 2.0, sig))
+        if cands:
+            chimers = _intersect(cands, 1)
+            if chimers:
+                ws = np.array([1.0 / ch[2] ** 2 for ch in chimers])
+                z = float(np.sum(ws * np.array([ch[0] for ch in chimers])) / ws.sum())
+                res = z - c
+                if idx_e == 0 or abs(res) > step_threshold:
+                    c += res
+                    steps += 1
+                else:
+                    dt_eff = max(dt, 1.0)
+                    freq = float(np.clip(freq + 0.01 * res / dt_eff, -max_freq, max_freq))
+                    slew = float(np.clip(0.25 * res / dt_eff, -max_freq - freq, max_freq - freq))
+                    c += slew * dt_eff
+        out_t.append(te)
+        out_x.append(c)
+
+    return TimeSeries(
+        np.array(out_t),
+        np.array(out_x),
+        name="statime",
+        source_format=series_list[0].source_format,
+        meta={"estimator": "statime", "servers": len(series_list), "frequency": freq, "steps": steps},
+    )
+
+
 def _register() -> None:
     from .estimators import FunctionEstimator, register
 
@@ -712,6 +939,10 @@ def _register() -> None:
     register(FunctionEstimator("chrony", chrony_discipline,
                                description="chrony 4.x clock discipline (runs-test regression, skew-weighted "
                                            "frequency, correction-rate slewing)"))
+    register(FunctionEstimator("chrony-multi", chrony_multi_discipline, multi=True,
+                               description="multi-source chrony discipline (intersection + skew-weighted slewing)"))
+    register(FunctionEstimator("statime", statime_discipline, multi=True,
+                               description="ntpd-rs / Statime 2.0 closed-loop Kalman-combine + PI slew"))
     register(FunctionEstimator("ntpd-adaptive", lambda s: ntpd_discipline(s, maxpoll=10),
                                description="ntpd discipline adapting its poll up to 1024 s, as ntpd does"))
     register(FunctionEstimator("chrony-adaptive", lambda s: chrony_discipline(s, maxpoll=10),

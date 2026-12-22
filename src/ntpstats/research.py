@@ -561,6 +561,161 @@ def interop_trend(lines: Sequence[str], shift: float = 1e-3, consensus_tests: Se
     return out
 
 
+#: generic stratum-1 refids shared by independent hardware receivers (not alias evidence by themselves)
+_GENERIC_REFIDS = {"GPS", "PPS", "ATOM", "GOES", "CDMA", "NIST", "PTB", "DCF", "MSF", "CHU", "WWV", "WWVB", "LORC",
+                   "GNSS", "SHM", "MRS", "IRIG", "ACTS", "LOCL", "INIT"}
+_MULTI_PART_TLDS = {"co.uk", "ac.uk", "gov.uk", "org.uk", "com.au", "net.au", "gov.br", "com.br", "co.jp", "ne.jp",
+                    "co.nz", "org.za", "co.za"}
+
+
+def _provider_domain(host: str) -> str:
+    h = host.strip().lower().rstrip(".")
+    parts = [p for p in h.split(".") if p]
+    if len(parts) <= 2:
+        return h
+    if ".".join(parts[-2:]) in _MULTI_PART_TLDS and len(parts) >= 3:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+def interop_robustness(lines: Sequence[str], tests: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    """Pool-robustness and independence analysis over the open interop dataset (JSONL).
+
+    Reports alias groups (shared resolved IP address or shared non-generic
+    ``(stratum, refid)`` with matching offset/root dispersion in the same run),
+    provider domain concentration (top-1/top-3 shares, HHI, effective independent
+    count), security-feature coverage (NTS, NTPv5, interleaved, Roughtime), and
+    paired NTS vs. plain-NTPv4 differences for servers probed with both.
+    """
+    recs = []
+    for ln in lines:
+        ln = ln.strip()
+        if not ln.startswith("{"):
+            continue
+        rec = json.loads(ln)
+        if "schema" in rec and "test" in rec and rec.get("run"):
+            if tests is None or rec["test"] in tests:
+                recs.append(rec)
+    runs = sorted({str(r["run"]) for r in recs})
+    servers = sorted({str(r.get("server", "")) for r in recs if r.get("server")})
+
+    # Provider concentration over distinct server hostnames.
+    prov_counts: Dict[str, int] = {}
+    for srv in servers:
+        dom = _provider_domain(srv)
+        prov_counts[dom] = prov_counts.get(dom, 0) + 1
+    total_s = max(len(servers), 1)
+    sorted_prov = sorted(prov_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    shares = [c / total_s for _, c in sorted_prov]
+    hhi = sum(sh * sh for sh in shares)
+
+    # Alias detection within each run.
+    ip_groups: Dict[Tuple[str, str], set] = {}
+    fp_candidates: Dict[Tuple[str, int, str], List[Tuple[str, float, float]]] = {}
+    unique_ips = set()
+    by_run_srv_test: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
+    for r in recs:
+        if not r.get("ok"):
+            continue
+        run = str(r["run"])
+        srv = str(r.get("server", ""))
+        test = str(r["test"])
+        by_run_srv_test.setdefault((run, srv, test), []).append(r)
+        addr = r.get("address")
+        if addr:
+            unique_ips.add(str(addr))
+            ip_groups.setdefault((run, str(addr)), set()).add(srv)
+        refid = str(r.get("refid") or "").strip().upper()
+        st = r.get("stratum")
+        off = r.get("offset")
+        rdisp = r.get("root_dispersion")
+        if refid and refid not in _GENERIC_REFIDS and st is not None and off is not None and rdisp is not None:
+            fp_candidates.setdefault((run, int(st), refid), []).append((srv, float(off), float(rdisp)))
+
+    aliases_seen: set = set()
+    aliases: List[Dict[str, Any]] = []
+    for (run, addr), srvs in sorted(ip_groups.items()):
+        if len(srvs) > 1:
+            key = ("address", tuple(sorted(srvs)))
+            if key not in aliases_seen:
+                aliases_seen.add(key)
+                aliases.append({"reason": "shared_address", "run": run, "address": addr, "servers": sorted(srvs)})
+    for (run, st, refid), items in sorted(fp_candidates.items()):
+        # Group distinct servers whose offsets agree within 1 ms and root dispersions within 0.5 ms.
+        by_srv: Dict[str, Tuple[float, float]] = {}
+        for srv, off, rdisp in items:
+            by_srv.setdefault(srv, (off, rdisp))
+        names = sorted(by_srv)
+        for i in range(len(names)):
+            cluster = [names[i]]
+            oi, ri = by_srv[names[i]]
+            for j in range(i + 1, len(names)):
+                oj, rj = by_srv[names[j]]
+                if abs(oi - oj) <= 1e-3 and abs(ri - rj) <= 5e-4:
+                    cluster.append(names[j])
+            if len(cluster) > 1:
+                key = ("refid", tuple(cluster))
+                if key not in aliases_seen:
+                    aliases_seen.add(key)
+                    aliases.append({"reason": "shared_refid_fingerprint", "run": run, "stratum": st,
+                                    "refid": refid, "servers": cluster})
+
+    # Security feature coverage across distinct servers.
+    nts_srvs = {str(r["server"]) for r in recs if r.get("ok") and r.get("test") in ("nts", "nts-pool")}
+    v5_srvs = {str(r["server"]) for r in recs if r.get("ok") and (r.get("test") == "ntpv5" or r.get("offers_v5"))}
+    intl_srvs = {str(r["server"]) for r in recs if r.get("ok") and r.get("interleaved")}
+    rt_srvs = {str(r["server"]) for r in recs if r.get("ok") and r.get("test") == "roughtime"}
+
+    # Paired NTS vs plain NTPv4 for servers answering both in the same run.
+    pair_offs: Dict[str, List[float]] = {}
+    pair_dlys: Dict[str, List[float]] = {}
+    for (run, srv, test), rs4 in sorted(by_run_srv_test.items()):
+        if test != "ntp4":
+            continue
+        rs_nts = by_run_srv_test.get((run, srv, "nts"))
+        if not rs_nts:
+            continue
+        o4 = [float(x["offset"]) for x in rs4 if x.get("offset") is not None]
+        on = [float(x["offset"]) for x in rs_nts if x.get("offset") is not None]
+        d4 = [float(x["delay"]) for x in rs4 if x.get("delay") is not None]
+        dn = [float(x["delay"]) for x in rs_nts if x.get("delay") is not None]
+        if o4 and on:
+            pair_offs.setdefault(srv, []).append(float(np.median(on)) - float(np.median(o4)))
+        if d4 and dn:
+            pair_dlys.setdefault(srv, []).append(float(np.median(dn)) - float(np.median(d4)))
+    paired = [
+        {
+            "server": srv,
+            "runs_paired": len(pair_offs.get(srv, [])),
+            "offset_diff_median": float(np.median(pair_offs[srv])) if srv in pair_offs else None,
+            "delay_overhead_median": float(np.median(pair_dlys[srv])) if srv in pair_dlys else None,
+        }
+        for srv in sorted(set(pair_offs) | set(pair_dlys))
+    ]
+
+    return {
+        "runs": len(runs),
+        "servers": len(servers),
+        "probes": len(recs),
+        "unique_addresses": len(unique_ips),
+        "aliases": aliases,
+        "providers": {
+            "counts": dict(sorted_prov),
+            "top1_share": shares[0] if shares else 0.0,
+            "top3_share": sum(shares[:3]),
+            "hhi": hhi,
+            "effective_independent": (1.0 / hhi) if hhi > 0 else 0.0,
+        },
+        "security": {
+            "nts": sorted(nts_srvs),
+            "ntpv5": sorted(v5_srvs),
+            "interleaved": sorted(intl_srvs),
+            "roughtime": sorted(rt_srvs),
+        },
+        "paired_nts_ntp4": paired,
+    }
+
+
 def _iso(run: str):
     import time as _time
 

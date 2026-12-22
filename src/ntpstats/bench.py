@@ -29,6 +29,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from . import estimators as est_mod
+from .series import TimeSeries
 from .simulate import PRESETS, Scenario, scenario_from_dict, simulate_multi
 
 METRICS = ("rms", "bias", "p95_abs", "max_abs", "mtie_1h", "runtime_s")
@@ -110,6 +111,25 @@ def score(estimate, truth, warmup: float = 0.0) -> dict:
         "max_abs": float(np.max(np.abs(e))),
         "mtie_1h": _mtie(t, e, 3600.0),
     }
+
+
+def score_bounds(
+    estimate: TimeSeries,
+    truth: TimeSeries,
+    model: str = "truetime",
+    warmup: float = 0.0,
+    max_drift: Optional[float] = None,
+    sync_error: Optional[float] = None,
+) -> Dict[str, object]:
+    """Build an uncertainty bound from ``estimate`` and score its coverage against simulated ``truth``."""
+    from .bounds import compute_bound
+    from .bounds import validate as validate_bounds
+
+    est = estimate.sorted().between(float(truth.t[0]) + float(warmup), float(truth.t[-1]))
+    if len(est) < 2:
+        raise ValueError("too few samples after warmup to score bounds")
+    b = compute_bound(est, model=model, max_drift=max_drift, sync_error=sync_error)
+    return validate_bounds(b, truth, reference_uncertainty=0.0)
 
 
 def run_bench(scenarios: Sequence[Tuple[str, Scenario]], estimators: Optional[Sequence[str]] = None,

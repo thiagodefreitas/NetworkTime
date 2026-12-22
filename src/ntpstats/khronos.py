@@ -44,7 +44,7 @@ import json
 import math
 import random
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -293,12 +293,17 @@ def khronos_guard(series_list: Sequence[TimeSeries], ntp_servers: int = 4, m: in
     j = np.clip(idx, 0, None)
     # Between Khronos polls the Khronos offset is carried forward with the clock frequency it implies
     # (least squares over its last four polls), not with NTPv4's estimate, which may be the attacked one.
-    # Before the second Khronos poll, seed freq[0] from the initial NTPv4 slope (clamped to +-500 ppm)
-    # so high-drift clocks do not falsely alarm during the second interval.
+    # Before the second Khronos poll, seed freq[0] from the median raw server slope over t <= kh_ta[0]
+    # (immune to clock-filter startup lag and clamped to +-500 ppm) so high-drift clocks do not falsely
+    # alarm during the second interval.
     freq = np.zeros(len(kh_ta))
-    pre = ntp.t < kh_ta[0]
-    if pre.sum() >= 4 and np.ptp(ntp.t[pre]) > 0:
-        freq[0] = float(np.clip(np.polyfit(ntp.t[pre] - kh_ta[0], ntp.offset[pre], 1)[0], -500e-6, 500e-6))
+    pre_slopes: List[float] = []
+    for s in raw:
+        m_pre = s.t <= kh_ta[0]
+        if m_pre.sum() >= 4 and np.ptp(s.t[m_pre]) > 0:
+            pre_slopes.append(float(np.polyfit(s.t[m_pre] - kh_ta[0], s.offset[m_pre], 1)[0]))
+    if pre_slopes:
+        freq[0] = float(np.clip(float(np.median(pre_slopes)), -500e-6, 500e-6))
     for i in range(1, len(kh_ta)):
         a = max(0, i - 3)
         freq[i] = np.polyfit(kh_ta[a: i + 1] - kh_ta[i], kh_xa[a: i + 1], 1)[0]
@@ -313,6 +318,183 @@ def khronos_guard(series_list: Sequence[TimeSeries], ntp_servers: int = 4, m: in
                       extra={"khronos": take.astype(float)},
                       meta={"estimator": "khronos-guard", "ntp_servers": ntp_servers, "servers": len(series_list),
                             "alarms": starts, "khronos_share": float(take.mean()) if take.size else 0.0})
+
+
+# ------------------------------------------------------------------ closed-loop guard
+def khronos_closed(series_list: Sequence[TimeSeries], ntp_servers: int = 4, m: int = M, w: float = W, k: int = K,
+                   h: float = H, max_rate: float = B, every: int = EVERY, seed: Any = 0) -> TimeSeries:
+    """Closed-loop NTPv4 guarded by Khronos (RFC 9523 section 5.2).
+
+    Unlike the open-loop :func:`khronos_guard`, this model steers a local clock
+    ``(c, freq)`` with the combined residuals so that honest residuals stay near
+    zero even on high-drift clocks. Every ``every`` polls, Khronos samples ``m``
+    servers from the full pool (switching to RFC 5905 clock-filtered residuals
+    while under attack) and takes over steering whenever ``|kh_res| > h`` or
+    ``|ntp_res - kh_res| > h``.
+    """
+    from collections import deque
+
+    from .estimators import _cluster, _intersect
+
+    if not series_list:
+        raise ValueError("khronos: no servers")
+    raw = [s.sorted() for s in series_list]
+    names = [_peer(s, i) for i, s in enumerate(raw)]
+    if len(set(names)) < len(names):
+        names = [f"{n}#{i}" for i, n in enumerate(names)]
+    n_ntp = max(1, min(int(ntp_servers), len(raw)))
+    delays = [np.asarray(s.extra.get("delay", np.zeros(len(s))), dtype=float) for s in raw]
+    polls = [float(np.median(np.diff(s.t))) for s in raw if len(s) > 1]
+    base_poll = float(np.median(polls)) if polls else 64.0
+    kh_interval = base_poll * max(1, int(every))
+    stale = 4.0 * base_poll
+
+    epochs = np.unique(np.concatenate([s.t for s in raw[:n_ntp] if len(s)]))
+    if epochs.size == 0:
+        return TimeSeries(np.array([]), np.array([]), name="khronos-closed",
+                          meta={"estimator": "khronos-closed", "alarms": []})
+
+    rnd = _rng(seed)
+    # Track per-server raw and 8-stage clock-filter histories of residuals (meas - c_at_sample).
+    rings: List[deque] = [deque(maxlen=8) for _ in raw]
+    raw_ptrs = [0] * len(raw)
+    last_raw: List[Optional[Tuple[float, float]]] = [None] * len(raw)  # (t_sample, residual)
+
+    c = 0.0
+    freq = 0.0
+    freq_safe = 0.0
+    last_t = float(epochs[0])
+    last_ctrl_t = last_t
+    next_kh = last_t + kh_interval
+    tk: Optional[float] = None
+    t_prev_kh: Optional[float] = None
+    in_attack = False
+    est = np.empty(epochs.size, dtype=float)
+    take = np.zeros(epochs.size, dtype=bool)
+    alarms: List[float] = []
+    kh_res: Optional[float] = None
+    kh_t_last: Optional[float] = None
+    stepped = False
+    kp, ki = 0.25, 0.01
+
+    def ingest(te: float, c_now: float) -> None:
+        for j, s in enumerate(raw):
+            p = raw_ptrs[j]
+            while p < len(s) and s.t[p] <= te + 1e-9:
+                ts = float(s.t[p])
+                r_val = float(s.offset[p]) - (c_now - freq * (te - ts))
+                d_val = float(delays[j][p]) if np.isfinite(delays[j][p]) else 0.0
+                rings[j].append((ts, r_val, d_val))
+                last_raw[j] = (ts, r_val)
+                p += 1
+            raw_ptrs[j] = p
+
+    def best_filt(j: int, te: float) -> Optional[Tuple[float, float, float]]:
+        ring = rings[j]
+        if not ring or te - ring[-1][0] > stale:
+            return None
+        ordered = sorted(ring, key=lambda x: (x[2], -x[0]))
+        ts_b, r_b, d_b = ordered[0]
+        jit = math.sqrt(sum((x[1] - r_b) ** 2 for x in ordered) / max(len(ordered) - 1, 1)) if len(ordered) > 1 else 0.0
+        return r_b, d_b, jit
+
+    for idx_e, te_val in enumerate(epochs):
+        te = float(te_val)
+        dt = te - last_t
+        if idx_e > 0:
+            c += freq * dt
+        last_t = te
+        ingest(te, c)
+
+        # NTPv4 combined residual on the first n_ntp servers.
+        cands = []
+        for j in range(n_ntp):
+            bf = best_filt(j, te)
+            if bf is not None:
+                r_b, d_b, jit = bf
+                cands.append((r_b, d_b / 2.0 + 1e-3 + jit, jit))
+        ntp_res: Optional[float] = None
+        if cands:
+            chimers = _intersect(cands, 1)
+            if chimers:
+                surv = _cluster(chimers, 3)
+                wt = np.array([1.0 / max(sc[1], 1e-12) for sc in surv])
+                ntp_res = float(np.sum(wt * np.array([sc[0] for sc in surv])) / wt.sum())
+
+        # Periodic Khronos poll over the full pool.
+        was_attack = in_attack
+        if te >= next_kh - 1e-9:
+            pool: Dict[str, Optional[float]] = {}
+            for j, nm in enumerate(names):
+                if in_attack:
+                    bf = best_filt(j, te)
+                    pool[nm] = bf[0] if bf is not None else None
+                else:
+                    lr = last_raw[j]
+                    pool[nm] = lr[1] if (lr is not None and te - lr[0] <= stale and math.isfinite(lr[1])) else None
+            err = max_rate * (te - t_prev_kh) if t_prev_kh is not None else 0.0
+            rnd_res = khronos_round(pool, m=m, w=w, k=k, tk=tk, err=err, seed=rnd)
+            if rnd_res.offset is not None:
+                kh_res = rnd_res.offset
+                kh_t_last = te
+                tk = rnd_res.offset
+                t_prev_kh = te
+                disagree = ntp_res is not None and abs(ntp_res - kh_res) > h
+                in_attack = bool(abs(kh_res) > h or disagree)
+                if in_attack and not was_attack:
+                    alarms.append(te)
+                elif not in_attack:
+                    freq_safe = freq
+            next_kh = te + kh_interval
+
+        # Choose steering residual: Khronos during attack, NTPv4 otherwise.
+        if in_attack and kh_res is not None and kh_t_last == te:
+            res: Optional[float] = kh_res
+        elif in_attack:
+            res = None
+        elif idx_e > 0 and te - last_ctrl_t < base_poll * 0.5:
+            res = None
+        else:
+            res = ntp_res
+
+        if res is not None:
+            if not stepped and abs(res) > 0.128:
+                c += res
+                stepped = True
+            elif idx_e == 0:
+                c += res
+            elif in_attack and kh_t_last == te:
+                if not was_attack:
+                    freq = freq_safe  # discard any frequency pull caused by NTPv4 before takeover
+                    c += res
+                else:
+                    freq = float(np.clip(freq + ki * res / kh_interval, -500e-6, 500e-6))
+                    c += 0.8 * res
+            else:
+                dt_eff = max(te - last_ctrl_t, base_poll)
+                freq = float(np.clip(freq + ki * res / dt_eff, -500e-6, 500e-6))
+                c += kp * res
+            last_ctrl_t = te
+            if in_attack and kh_t_last == te:
+                tk = 0.0  # residual removed relative to steered clock
+        est[idx_e] = c
+        take[idx_e] = in_attack
+
+    return TimeSeries(
+        epochs,
+        est,
+        name="khronos-closed",
+        source_format=raw[0].source_format,
+        extra={"khronos": take.astype(float)},
+        meta={
+            "estimator": "khronos-closed",
+            "ntp_servers": n_ntp,
+            "servers": len(raw),
+            "alarms": alarms,
+            "khronos_share": float(take.mean()) if take.size else 0.0,
+            "frequency": freq,
+        },
+    )
 
 
 # ------------------------------------------------------------------ interop dataset

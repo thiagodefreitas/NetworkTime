@@ -244,6 +244,121 @@ def validate(reference: TimeSeries, tracking: Optional[TimeSeries] = None,
     return report
 
 
+def calibrate_asymmetry(
+    measurements: Sequence[TimeSeries],
+    reference: Optional[TimeSeries] = None,
+    warmup: float = 0.0,
+    max_gap: float = 4.0,
+    floor_quantile: float = 0.2,
+    ref_uncertainty: float = 1e-6,
+) -> List[Dict[str, Any]]:
+    """Estimate per-server path asymmetry with or without an independent reference.
+
+    * With ``reference`` (PPS campaign): takes the median error of near-floor
+      exchanges (``delay <= quantile(delay, floor_quantile)``) with a robust
+      95 % confidence interval, and emits ready-to-use ``chrony offset``
+      directives (``-asymmetry`` cancels a positive measured bias).
+    * Without ``reference`` (multi-server iHorology-style bounds): intersects
+      the delay-based bounds ``|asym_i| <= d_i/2`` with pairwise floor-offset
+      differences ``asym_i - asym_j ~= delta_ij`` to narrow each server's
+      possible asymmetry interval.
+    """
+    out: List[Dict[str, Any]] = []
+    if not measurements:
+        return out
+    if reference is not None:
+        ref = reference.sorted()
+        t0 = float(ref.t[0]) + float(warmup)
+        for m in measurements:
+            s = m.sorted().between(t0, math.inf)
+            peer = str(s.meta.get("peer", s.name))
+            x = truth_at(ref, s.t, max_gap)
+            err = s.offset - x
+            ok = np.isfinite(err)
+            if not ok.any():
+                out.append({"peer": peer, "mode": "reference", "samples": 0})
+                continue
+            if "delay" in s.extra:
+                dl = np.asarray(s.extra["delay"], dtype=float)
+                ok_d = ok & np.isfinite(dl)
+                if int(ok_d.sum()) >= 5:
+                    thr = float(np.nanquantile(dl[ok_d], floor_quantile))
+                    sel = ok_d & (dl <= thr)
+                    if int(sel.sum()) < 5:
+                        sel = ok_d
+                else:
+                    sel = ok
+            else:
+                sel = ok
+            vals = err[sel]
+            med = float(np.median(vals))
+            mad = float(1.4826 * np.median(np.abs(vals - med)))
+            se = mad / math.sqrt(vals.size) + float(ref_uncertainty)
+            lo, hi = med - 1.96 * se, med + 1.96 * se
+            chrony_off = -med
+            out.append({
+                "peer": peer,
+                "mode": "reference",
+                "samples": int(vals.size),
+                "asymmetry": med,
+                "lo": lo,
+                "hi": hi,
+                "half_width": 1.96 * se,
+                "chrony_offset": chrony_off,
+                "chrony_directive": f"server {peer} offset {chrony_off:+.6f}",
+                "ntpd_directive": f"# ntpd has no per-NTP-peer fudge; measured bias {med:+.6f} s",
+            })
+        return out
+
+    # Reference-free multi-server asymmetry bounds.
+    ss = [m.sorted() for m in measurements]
+    floors = []
+    for s in ss:
+        if "delay" in s.extra and np.isfinite(s.extra["delay"]).any():
+            dl = np.asarray(s.extra["delay"], dtype=float)
+            ok = np.isfinite(dl)
+            thr = float(np.nanquantile(dl[ok], floor_quantile)) if int(ok.sum()) >= 5 else float(np.nanmax(dl[ok]))
+            floors.append(float(np.nanmedian(dl[ok & (dl <= thr)])))
+        else:
+            floors.append(0.0)
+    for i, si in enumerate(ss):
+        peer = str(si.meta.get("peer", si.name))
+        lo, hi = -floors[i] / 2.0, floors[i] / 2.0
+        consistent = True
+        for j, sj in enumerate(ss):
+            if i == j or len(sj) < 2:
+                continue
+            ov = (si.t >= sj.t[0]) & (si.t <= sj.t[-1])
+            if int(ov.sum()) < 2:
+                continue
+            di = si.offset[ov] - np.interp(si.t[ov], sj.t, sj.offset)
+            di = di[np.isfinite(di)]
+            if di.size == 0:
+                continue
+            delta_ij = float(np.median(di))
+            c_lo, c_hi = delta_ij - floors[j] / 2.0, delta_ij + floors[j] / 2.0
+            n_lo, n_hi = max(lo, c_lo), min(hi, c_hi)
+            if n_lo <= n_hi:
+                lo, hi = n_lo, n_hi
+            else:
+                consistent = False
+        mid = (lo + hi) / 2.0
+        out.append({
+            "peer": peer,
+            "mode": "multi-server",
+            "samples": len(si),
+            "delay_floor": floors[i],
+            "asymmetry": mid,
+            "lo": lo,
+            "hi": hi,
+            "half_width": (hi - lo) / 2.0,
+            "consistent": consistent,
+            "chrony_offset": -mid,
+            "chrony_directive": f"server {peer} offset {-mid:+.6f}",
+        })
+    return out
+
+
 # ------------------------------------------------------------------ synthetic campaign
 def synthetic_campaign(directory: str, hours: float = 6.0, seed: int = 1, poll: float = 64.0,
                        falseticker: bool = True, bound_scale: float = 1.0) -> Dict[str, str]:

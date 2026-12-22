@@ -278,12 +278,16 @@ def _duration(v: str) -> float:
 
 
 def cmd_bounds(args):
-    from .bounds import validate
+    from .bounds import compute_bound, validate
 
-    try:
-        b = load_one(args.bounds, fmt="bounds")
-    except ParseError as exc:
-        raise SystemExit(f"{args.bounds}: {exc}") from None
+    if getattr(args, "model", None):
+        src = load_one(args.bounds, fmt=args.format, peer=args.peer)
+        b = compute_bound(src, model=args.model, max_drift=args.max_drift)
+    else:
+        try:
+            b = load_one(args.bounds, fmt="bounds")
+        except ParseError as exc:
+            raise SystemExit(f"{args.bounds}: {exc}") from None
     ref = load_one(args.reference, fmt=args.ref_format, peer=args.ref_peer)
     if args.negate_reference:
         ref = TimeSeries(t=ref.t, offset=-ref.offset, name=ref.name, extra=ref.extra, meta=ref.meta)
@@ -708,6 +712,8 @@ def cmd_dataset(args):
         return _dataset_trend(interop_trend(lines, shift=args.shift), files, args)
     if args.khronos:
         return _dataset_khronos(lines, files, args)
+    if args.robustness:
+        return _dataset_robustness(lines, files, args)
     rows = interop_summary(lines)
     if args.test:
         rows = [r for r in rows if r["test"] == args.test]
@@ -723,6 +729,31 @@ def cmd_dataset(args):
         off = format_seconds(r["median_offset"]) if r["median_offset"] is not None else "-"
         dly = format_seconds(r["median_delay"]) if r["median_delay"] is not None else "-"
         print(f"{r['test']:16} {r['server'][:34]:34} {r['runs']:>4} {r['availability']:>6.0%} {off:>14} {dly:>13}  {note}")
+    return 0
+
+
+def _dataset_robustness(lines, files, args):
+    from .research import interop_robustness
+
+    rep = interop_robustness(lines, tests=[args.test] if args.test else None)
+    if args.json:
+        print(json.dumps(rep, indent=2))
+        return 0
+    pv = rep["providers"]
+    print(f"{len(files)} files, {rep['runs']} runs, {rep['servers']} servers, {rep['unique_addresses']} unique IPs")
+    print(f"concentration top-1 {pv['top1_share']:.0%}, top-3 {pv['top3_share']:.0%}, "
+          f"HHI {pv['hhi']:.3f}, effective independent {pv['effective_independent']:.1f}")
+    sec = rep["security"]
+    print(f"security      NTS {len(sec['nts'])}, NTPv5 {len(sec['ntpv5'])}, "
+          f"interleaved {len(sec['interleaved'])}, Roughtime {len(sec['roughtime'])}")
+    if rep["aliases"]:
+        print(f"aliases       {len(rep['aliases'])} potential group(s):")
+        for a in rep["aliases"]:
+            print(f"              {a['reason']}: {', '.join(a['servers'])}")
+    if rep["paired_nts_ntp4"]:
+        print("paired NTS/v4 " + ", ".join(
+            f"{p['server']} (dOff {format_seconds(p['offset_diff_median']) if p['offset_diff_median'] is not None else '-'})"
+            for p in rep["paired_nts_ntp4"]))
     return 0
 
 
@@ -1438,8 +1469,17 @@ def cmd_validate(args):
                  warmup=args.warmup, max_violation_rate=args.max_violation_rate,
                  reference_column="cooked" if args.cooked else "raw")
     rc = 0 if r.passed else 3
+    cal = None
+    if getattr(args, "calibrate", False) and meas:
+        from .refcheck import calibrate_asymmetry
+
+        cal = calibrate_asymmetry(meas, reference=ref, warmup=args.warmup, max_gap=args.max_gap,
+                                  ref_uncertainty=args.ref_uncertainty)
     if args.json:
-        print(json.dumps(r.as_dict(), indent=2, default=float))
+        doc = r.as_dict()
+        if cal is not None:
+            doc["calibration"] = cal
+        print(json.dumps(doc, indent=2, default=float))
         return rc
     fs = lambda v: format_seconds(v) if v is not None and np.isfinite(v) else "-"  # noqa: E731
     c = r.clock
@@ -1481,6 +1521,12 @@ def cmd_validate(args):
                 continue
             print(f"              {e['estimator']:16} {e['peer'][:18]:18} {fs(e.get('rms')):>10} "
                   f"{fs(e.get('bias')):>10} {fs(e.get('std')):>10}")
+    if cal:
+        print("calibration   per-server near-floor path asymmetry:")
+        for row in cal:
+            if row.get("samples"):
+                print(f"              {row['peer']:18} asym {fs(row['asymmetry'])} "
+                      f"(±{fs(row['half_width'])})  ->  {row['chrony_directive']}")
     print("verdict       " + ("PASS: the daemon's bound held" if r.passed else
                               f"FAIL: the daemon's bound was exceeded in {b['violated_updates']} update intervals"))
     return rc
@@ -1557,8 +1603,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_prom)
 
     s = sub.add_parser("bounds", help="validate clock-error bounds (ClockBound, fbclock, CSV) against a reference")
-    s.add_argument("bounds", help="ClockBound output lines, or CSV with earliest,latest[,unix_time,status]")
+    s.add_argument("bounds", help="ClockBound output lines, CSV with earliest,latest[,unix_time,status], or a log with --model")
     s.add_argument("reference", help="better reference for the same host (PTP/PPS log, NTS monitor CSV, ...)")
+    s.add_argument("-f", "--format", default="auto", type=_fmt, help="format of the bounds input when using --model")
+    s.add_argument("--peer", help="select a source in a multi-peer input when using --model")
+    s.add_argument("--model", choices=("clockbound", "truetime", "chrony", "graham"),
+                   help="compute uncertainty bounds from a measurement/tracking log using this model")
+    s.add_argument("--max-drift", type=float, metavar="RATE", help="max drift rate (s/s) for --model truetime/graham")
     s.add_argument("--ref-format", default="auto", type=_fmt)
     s.add_argument("--ref-peer", help="select a source in a multi-peer reference log")
     s.add_argument("--negate-reference", action="store_true", help="the reference logs local - reference")
@@ -1690,6 +1741,8 @@ def build_parser() -> argparse.ArgumentParser:
                    "(default 1e-3)")
     s.add_argument("--khronos", action="store_true", help="per run, the offset Khronos (RFC 9523) would have "
                    "chosen over the run's NTP servers, its mode, resamplings and the servers beyond w")
+    s.add_argument("--robustness", action="store_true", help="pool-robustness view: aliases, provider "
+                   "concentration, security coverage and paired NTS vs NTPv4")
     s.add_argument("--m", type=int, default=15, help="--khronos: servers queried per poll (default 15)")
     s.add_argument("--w", type=float, default=25e-3, help="--khronos: w, seconds (default 0.025)")
     s.add_argument("--h", type=float, default=30e-3, help="--khronos: alarm threshold H, seconds (default 0.03)")
@@ -1878,6 +1931,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--max-gap", type=float, default=4.0, metavar="S",
                    help="largest reference gap to interpolate across (default 4 s)")
     s.add_argument("--warmup", type=_duration, default=0.0, metavar="S", help="exclude the start (e.g. 30m)")
+    s.add_argument("--calibrate", action="store_true", help="emit per-server path-asymmetry calibration directives")
     s.add_argument("-e", "--estimators", help="comma-separated estimators to score ('none' to skip; default: "
                    "raw, mindelay, kalman-dw, regression, hull, ntpd and the multi-server ones)")
     s.add_argument("--top", type=int, default=12, help="estimator rows to print (default 12)")

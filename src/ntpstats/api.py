@@ -27,22 +27,22 @@ from .adapters import from_pandas, read_parquet, to_pandas, write_parquet
 from .analysis import compare, detrend, format_seconds, remove_outliers, summary
 from .audit import AuditConfig, audit
 from .bench import load_scenarios, run_bench, score
-from .bounds import parse_bounds
+from .bounds import compute_bound, evaluate_bounds, parse_bounds
 from .bounds import validate as validate_bounds
 from .deprecation import NtpstatsDeprecationWarning
-from .disciplines import chrony_discipline, lockclock, ntpd_discipline
+from .disciplines import chrony_discipline, chrony_multi_discipline, lockclock, ntpd_discipline, statime_discipline
 from .edf import edf
 from .estimators import Estimator, FunctionEstimator
 from .estimators import available as available_estimators
 from .estimators import get as get_estimator
 from .estimators import register as register_estimator
 from .estimators import run as run_estimator
-from .events import Event
+from .events import Event, clock_consistency, cyclic_asymmetry
 from .events import detect as detect_events
 from .filters import kalman_series
 from .hat import HatResult, hat_series
 from .holdover import HoldoverResult, holdover_series
-from .khronos import capture_probability, interop_khronos, khronos_combine, khronos_guard, khronos_round
+from .khronos import capture_probability, interop_khronos, khronos_closed, khronos_combine, khronos_guard, khronos_round
 from .masks import Mask, load_mask
 from .masks import check as check_mask
 from .network import delay_stats, floor_packet_percentage, min_delay_filter, wedge
@@ -53,7 +53,9 @@ from .plugins import DetectorPlugin, ParserPlugin
 from .polladvice import PollAdvice, poll_advice
 from .profiles import load_profile
 from .ptpsim import ChainResult, ChainScenario, Link, LinRegServo, PIServo, simulate_chain
+from .refcheck import calibrate_asymmetry
 from .report import bench_report, dataset_report
+from .research import interop_robustness
 from .series import TimeSeries
 from .simio import inet_oscillator, read_omnetpp_vec, write_omnetpp_vec
 from .simulate import ClockModel, PathEvent, PathModel, Scenario, ServerSpec, simulate_multi, simulate_ntp
@@ -90,7 +92,8 @@ __all__ = [
     "holdover_series", "HoldoverResult", "poll_advice", "PollAdvice",
     # time error, masks and assurance
     "time_error", "TimeErrorResult", "check_time_error", "Mask", "load_mask", "check_mask",
-    "audit", "AuditConfig", "detect_events", "Event", "parse_bounds", "validate_bounds",
+    "audit", "AuditConfig", "detect_events", "Event", "cyclic_asymmetry", "clock_consistency",
+    "parse_bounds", "validate_bounds", "compute_bound", "evaluate_bounds", "calibrate_asymmetry",
     # estimators, simulation and the bench
     "Estimator", "FunctionEstimator", "register_estimator", "get_estimator", "available_estimators",
     "run_estimator", "kalman_series", "Scenario", "ClockModel", "PathModel", "PathEvent", "ServerSpec",
@@ -99,10 +102,11 @@ __all__ = [
     "DelayTrace", "TracePath", "load_trace", "trace_from_series",
     "ChainScenario", "Link", "ChainResult", "simulate_chain", "PIServo", "LinRegServo",
     "read_omnetpp_vec", "write_omnetpp_vec", "inet_oscillator",
-    # clock-discipline models (3.6)
-    "ntpd_discipline", "lockclock", "chrony_discipline",
-    # Khronos, RFC 9523 (3.10)
-    "khronos_round", "khronos_combine", "khronos_guard", "capture_probability", "interop_khronos",
+    # clock-discipline models (3.6, 3.11)
+    "ntpd_discipline", "lockclock", "chrony_discipline", "chrony_multi_discipline", "statime_discipline",
+    # Khronos, RFC 9523 (3.10-3.11) and dataset robustness
+    "khronos_round", "khronos_combine", "khronos_guard", "khronos_closed", "capture_probability",
+    "interop_khronos", "interop_robustness",
     # reports
     "dataset_report", "bench_report",
     # extension points

@@ -87,8 +87,9 @@ change in a minor release (always noted in the changelog).
 | `time_error`, `TimeErrorResult`, `check_time_error` | max\|TE\|, cTE, dTE and limits (`ntpstats.timeerror.check`, [timeerror](timeerror.md)) |
 | `Mask`, `load_mask`, `check_mask` | stability limit masks (`ntpstats.masks.check`, [masks](masks.md)) |
 | `audit`, `AuditConfig` | UTC traceability bound and evidence ([audit](audit.md)) |
-| `detect_events`, `Event` | steps, spikes, frequency and route changes (`ntpstats.events.detect`, [events](events.md)) |
-| `parse_bounds`, `validate_bounds` | clock-error bound validation (`ntpstats.bounds.validate`, [bounds](bounds.md)) |
+| `detect_events`, `Event`, `cyclic_asymmetry`, `clock_consistency` | steps, spikes, frequency/route changes, cyclic asymmetry and clock divergence (`ntpstats.events.detect`, [events](events.md)) |
+| `parse_bounds`, `validate_bounds`, `compute_bound`, `evaluate_bounds` | clock-error bound construction and validation (`ntpstats.bounds`, [bounds](bounds.md)) |
+| `calibrate_asymmetry` | per-server path-asymmetry calibration with or without a reference (3.11, [refcheck](refcheck.md)) |
 
 ## Estimators, simulation and the bench
 
@@ -99,8 +100,8 @@ change in a minor release (always noted in the changelog).
 | `kalman_series` | Kalman filter and RTS smoother ([filters](filters.md)) |
 | `Scenario`, `ClockModel`, `PathModel`, `PathEvent`, `ServerSpec`, `simulate_ntp`, `simulate_multi` | simulator with ground truth ([simulate](simulate.md)) |
 | `load_scenarios`, `run_bench`, `score` | benchmark runner ([bench](bench.md)) |
-| `ntpd_discipline`, `lockclock`, `chrony_discipline` | ntpd's and chrony's clock disciplines and Levine's NIST algorithms in closed loop, with poll adaptation (`maxpoll`, 3.9), also the `ntpd`, `ntpd-rfc`, `ntpd-adaptive`, `chrony`, `chrony-adaptive`, `lockclock` and `levine-kalman` estimators (3.6, 3.9, [disciplines](disciplines.md)) |
-| `khronos_round`, `khronos_combine`, `khronos_guard`, `capture_probability`, `interop_khronos` | Khronos (RFC 9523): one poll, the `khronos` and `khronos-guard` estimators, the chance of a captured draw, and the interop dataset analysis (3.10, [khronos](khronos.md)) |
+| `ntpd_discipline`, `lockclock`, `chrony_discipline`, `chrony_multi_discipline`, `statime_discipline` | ntpd's and chrony's clock disciplines, multi-source chrony, ntpd-rs/Statime and Levine's NIST algorithms in closed loop, with poll adaptation (`maxpoll`, 3.9), also the `ntpd`, `ntpd-rfc`, `ntpd-adaptive`, `chrony`, `chrony-adaptive`, `chrony-multi`, `statime`, `lockclock` and `levine-kalman` estimators (3.6, 3.9, 3.11, [disciplines](disciplines.md)) |
+| `khronos_round`, `khronos_combine`, `khronos_guard`, `khronos_closed`, `capture_probability`, `interop_khronos`, `interop_robustness` | Khronos (RFC 9523): one poll, the `khronos`, `khronos-guard` and closed-loop `khronos-closed` estimators, the chance of a captured draw, and the interop dataset Khronos and pool-robustness analyses (3.10, 3.11, [khronos](khronos.md), [research](research.md)) |
 
 ## Traces, PTP chains and network simulators
 

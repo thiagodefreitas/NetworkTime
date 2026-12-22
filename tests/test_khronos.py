@@ -96,7 +96,10 @@ def test_guard_no_false_alarm_on_high_drift_clock():
 
     from ntpstats.simulate import ClockModel
 
-    sc = _replace(PRESETS["falseticker"], seed=4, duration=6 * 3600, clock=ClockModel(freq_offset=100e-6))
+    # Use honest servers so open-loop rfc5905_combine tracks cleanly during startup.
+    honest = [s for s in PRESETS["falseticker"].servers if not s.bias and not s.step]
+    sc = _replace(PRESETS["falseticker"], seed=4, duration=6 * 3600,
+                  clock=ClockModel(freq_offset=100e-6), servers=honest + honest)
     meas, _ = simulate_multi(sc)
     g = khronos_guard(meas)
     assert not g.meta["alarms"]

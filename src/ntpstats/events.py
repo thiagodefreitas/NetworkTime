@@ -32,6 +32,7 @@ they return :class:`Event` objects and never modify the data.
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional, Tuple
 
@@ -243,6 +244,132 @@ def leap_smears(freq_events: List[Event], tolerance_ppm: float = 1.5,
     return out
 
 
+def cyclic_asymmetry(
+    s: TimeSeries,
+    min_period: Optional[float] = None,
+    max_period: Optional[float] = None,
+    snr_thresh: float = 12.0,
+) -> List[Event]:
+    """Detect periodic (sinusoidal) asymmetry modulations in offset (and coherently in delay).
+
+    Resamples onto a uniform grid, linearly detrends, and searches the real FFT
+    power spectrum between ``min_period`` (default ``4 * tau0``) and
+    ``max_period`` (default ``span / 3``) for a dominant tone whose power exceeds
+    ``snr_thresh`` times the median in-band power.
+    """
+    from .analysis import detrend as _detrend
+
+    s = s.sorted()
+    if len(s) < 32:
+        return []
+    t, x, dt = s.to_uniform()
+    ok = np.isfinite(x)
+    if int(ok.sum()) < 32:
+        return []
+    # Use the longest finite contiguous stretch for a clean FFT.
+    if not ok.all():
+        idx = np.flatnonzero(ok)
+        splits = np.flatnonzero(np.diff(idx) > 1) + 1
+        runs = np.split(idx, splits)
+        best = max(runs, key=len)
+        if best.size < 32:
+            return []
+        t, x = t[best], x[best]
+    else:
+        best = np.arange(x.size)
+    y = _detrend(t, x, "linear")
+    win = np.hanning(y.size)
+    spec = np.abs(np.fft.rfft(y * win)) ** 2
+    freqs = np.fft.rfftfreq(y.size, dt)
+    span = float(t[-1] - t[0])
+    lo_p = float(min_period) if min_period is not None else 4.0 * dt
+    hi_p = float(max_period) if max_period is not None else span / 3.0
+    if lo_p <= 0 or hi_p <= lo_p:
+        return []
+    band = (freqs > 0) & (freqs >= 1.0 / hi_p) & (freqs <= 1.0 / lo_p)
+    if int(band.sum()) < 4:
+        return []
+    b_idx = np.flatnonzero(band)
+    b_pow = spec[b_idx]
+    med = float(np.median(b_pow))
+    if med <= 0:
+        return []
+    k_loc = int(np.argmax(b_pow))
+    snr = float(b_pow[k_loc] / med)
+    if snr <= snr_thresh:
+        return []
+    k_bin = int(b_idx[k_loc])
+    freq = float(freqs[k_bin])
+    period = 1.0 / freq
+    amp = float(2.0 * math.sqrt(b_pow[k_loc]) / max(float(win.sum()), 1.0))
+    delay_coherent = False
+    if "delay" in s.extra and np.isfinite(s.extra["delay"]).sum() >= 32:
+        ds = TimeSeries(s.t, s.extra["delay"])
+        _, d_u, _ = ds.to_uniform(tau0=dt)
+        if d_u.size >= best[-1] + 1:
+            d_seg = d_u[best]
+            if np.isfinite(d_seg).all():
+                dy = _detrend(t, d_seg, "linear")
+                d_spec = np.abs(np.fft.rfft(dy * win)) ** 2
+                d_band = d_spec[b_idx]
+                d_med = float(np.median(d_band))
+                if d_med > 0:
+                    d_loc = int(np.argmax(d_band))
+                    d_snr = float(d_band[d_loc] / d_med)
+                    if d_snr > max(6.0, 0.5 * snr_thresh) and abs(d_loc - k_loc) <= 1:
+                        delay_coherent = True
+    return [Event(
+        time=float(t[0]),
+        end=float(t[-1]),
+        kind="cyclic_asymmetry",
+        magnitude=amp,
+        unit="s",
+        score=snr,
+        detail={"period_s": period, "amplitude_s": amp, "snr": snr, "delay_coherent": delay_coherent},
+    )]
+
+
+def clock_consistency(
+    primary: TimeSeries,
+    secondary: TimeSeries,
+    threshold: float = 1e-3,
+    max_gap: float = 60.0,
+) -> List[Event]:
+    """Flag intervals where two clock views (e.g. PHC vs system, GNSS vs NTS) diverge beyond ``threshold``."""
+    p = primary.sorted()
+    sec = secondary.sorted()
+    if len(p) == 0 or len(sec) < 2:
+        return []
+    j = np.searchsorted(sec.t, p.t, side="right")
+    jl, jr = np.clip(j - 1, 0, len(sec) - 1), np.clip(j, 0, len(sec) - 1)
+    gap = np.where(sec.t[jl] == p.t, 0.0, sec.t[jr] - sec.t[jl])
+    ok = (p.t >= sec.t[0]) & (p.t <= sec.t[-1]) & (gap <= max_gap)
+    if not ok.any():
+        return []
+    diff = np.full(len(p), np.nan)
+    diff[ok] = p.offset[ok] - np.interp(p.t[ok], sec.t, sec.offset)
+    exc = ok & (np.abs(diff) > threshold)
+    events: List[Event] = []
+    idx = np.flatnonzero(exc)
+    if idx.size == 0:
+        return events
+    groups = np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1)
+    for g in groups:
+        vals = diff[g]
+        peak_i = int(np.argmax(np.abs(vals)))
+        peak = float(vals[peak_i])
+        events.append(Event(
+            time=float(p.t[g[0]]),
+            end=float(p.t[g[-1]]),
+            kind="clock_divergence",
+            magnitude=peak,
+            unit="s",
+            score=abs(peak) / max(threshold, 1e-18),
+            detail={"primary": p.name, "secondary": sec.name, "samples": int(g.size)},
+        ))
+    return events
+
+
 def detect(s: TimeSeries, step_k: float = 8.0, freq_thresh: float = 5.0, min_freq_change: float = 1e-7,
            floor_block: int = 16, path_window: Optional[float] = None) -> List[Event]:
     """Run all detectors on one series; events sorted by time.
@@ -255,6 +382,9 @@ def detect(s: TimeSeries, step_k: float = 8.0, freq_thresh: float = 5.0, min_fre
     fq = frequency_changes(s, thresh=freq_thresh, min_change=min_freq_change)
     fl = delay_floor_changes(s, block=floor_block)
     ev += fq + fl + leap_smears(fq)
+    if "delay" in s.extra:
+        cyc = cyclic_asymmetry(s, snr_thresh=18.0)
+        ev += [e for e in cyc if e.detail.get("delay_coherent")]
     from .plugins import detectors
 
     for d in detectors().values():  # installed detector plugins; a failing one is skipped

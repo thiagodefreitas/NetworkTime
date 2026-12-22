@@ -134,3 +134,95 @@ def validate(bounds: TimeSeries, reference: TimeSeries, max_gap: Optional[float]
         "median_reference_uncertainty": float(np.median(u[use])) if n else float("nan"),
         "violation_times": bounds.t[violated].tolist()[:100],
     }
+
+
+BOUND_MODELS = ("clockbound", "truetime", "chrony", "graham")
+
+
+def compute_bound(
+    series: TimeSeries,
+    model: str = "clockbound",
+    max_drift: Optional[float] = None,
+    sync_error: Optional[float] = None,
+    dispersion: float = 0.0,
+    temperature: Optional[TimeSeries] = None,
+    tempco: float = 0.0,
+) -> TimeSeries:
+    """Construct an advertised uncertainty window ``[earliest, latest]`` from a measurement or tracking series.
+
+    Models:
+
+    * ``"clockbound"``: local-clock centred bound ``|offset| + delay/2 + root_delay/2 + dispersion + root_dispersion``.
+    * ``"chrony"``: local-clock centred bound from ``max_error`` (if present), else ``|offset| + |remaining_corr| + root_delay/2 + root_dispersion + dispersion``.
+    * ``"truetime"``: offset-centred TrueTime-style ``epsilon = sync_error + max_drift * dt`` (default ``max_drift = 200 ppm``).
+    * ``"graham"``: offset-centred drift-aware bound (default ``max_drift = 100 ppb``), optionally adding ``|tempco * (T - median(T))| * dt``.
+    """
+    if model not in BOUND_MODELS:
+        raise ValueError(f"model must be one of {', '.join(BOUND_MODELS)}")
+    s = series.sorted()
+    n = len(s)
+    if n == 0:
+        raise ValueError("series is empty")
+    ex = s.extra
+    delay: np.ndarray = np.abs(np.asarray(ex.get("delay", np.zeros(n)), dtype=float))
+    rdelay: np.ndarray = np.abs(np.asarray(ex.get("root_delay", np.zeros(n)), dtype=float))
+    disp: np.ndarray = np.abs(np.asarray(ex.get("dispersion", np.zeros(n)), dtype=float)) + float(dispersion)
+    rdisp: np.ndarray = np.abs(np.asarray(ex.get("root_dispersion", np.zeros(n)), dtype=float))
+    dt = np.concatenate((np.array([0.0]), np.maximum(np.diff(s.t), 0.0)))
+    centre: np.ndarray
+    half: np.ndarray
+    if model == "clockbound":
+        centre = np.zeros(n, dtype=float)
+        half = np.abs(s.offset) + delay / 2.0 + rdelay / 2.0 + disp + rdisp
+    elif model == "chrony":
+        centre = np.zeros(n, dtype=float)
+        if "max_error" in ex and np.isfinite(ex["max_error"]).any():
+            half = np.abs(np.asarray(ex["max_error"], dtype=float))
+        else:
+            rem = np.abs(np.asarray(ex.get("remaining_corr", np.zeros(n)), dtype=float))
+            half = np.abs(s.offset) + rem + rdelay / 2.0 + rdisp + disp
+    elif model == "truetime":
+        drift_rate = 200e-6 if max_drift is None else float(max_drift)
+        eps0: np.ndarray = (np.full(n, float(sync_error)) if sync_error is not None
+                            else (delay / 2.0 + rdelay / 2.0 + disp + rdisp))
+        centre = np.asarray(s.offset, dtype=float).copy()
+        half = eps0 + drift_rate * dt
+    else:  # graham
+        drift_rate = 1e-7 if max_drift is None else float(max_drift)
+        eps0 = np.full(n, float(sync_error)) if sync_error is not None else (delay / 2.0 + rdelay / 2.0 + disp + rdisp)
+        drift_term: np.ndarray = drift_rate * dt
+        if temperature is not None and len(temperature) >= 2 and tempco:
+            ts = temperature.sorted()
+            temp_vals = np.interp(s.t, ts.t, ts.offset)
+            t_med = float(np.median(temp_vals))
+            drift_term = drift_term + np.abs(float(tempco) * (temp_vals - t_med)) * dt
+        centre = np.asarray(s.offset, dtype=float).copy()
+        half = eps0 + drift_term
+    return TimeSeries(
+        s.t,
+        centre,
+        name=f"{s.name} ({model} bound)",
+        source_format="bounds",
+        extra={"bound": np.nan_to_num(half)},
+        meta={"bound_model": model},
+    )
+
+
+def evaluate_bounds(
+    series: TimeSeries,
+    reference: TimeSeries,
+    models: tuple = ("clockbound", "truetime", "chrony"),
+    max_gap: Optional[float] = None,
+    reference_uncertainty: Optional[float] = None,
+    **kw,
+) -> Dict[str, Dict[str, object]]:
+    """Score multiple uncertainty-bound models on ``series`` against ``reference``."""
+    return {
+        m: validate(
+            compute_bound(series, model=m, **kw),
+            reference,
+            max_gap=max_gap,
+            reference_uncertainty=reference_uncertainty,
+        )
+        for m in models
+    }

@@ -76,6 +76,20 @@ class ClockModel:
     #: power-law coefficients h_α (S_y(f) = Σ h_α f^α), e.g. from ``ntpstats noise``; when given they
     #: replace the white/random-walk/flicker fields above
     h_alpha: Optional[Dict[int, float]] = None
+    #: optional OS/kernel-injected error primitives (invisible on the wire, Soomro & Anwar 2025)
+    kernel_step_at: Optional[float] = None
+    kernel_offset_step: float = 0.0
+    kernel_skew_at: Optional[float] = None
+    kernel_skew: float = 0.0
+
+    def kernel_error(self, rel: np.ndarray) -> np.ndarray:
+        """OS/kernel-injected clock error (offset step and/or frequency skew), seconds."""
+        err: np.ndarray = np.zeros(rel.size, dtype=float)
+        if self.kernel_step_at is not None and self.kernel_offset_step:
+            err = err + np.where(rel >= self.kernel_step_at, float(self.kernel_offset_step), 0.0)
+        if self.kernel_skew_at is not None and self.kernel_skew:
+            err = err + float(self.kernel_skew) * np.maximum(rel - float(self.kernel_skew_at), 0.0)
+        return err
 
     def phase(self, t: np.ndarray, rng=None) -> np.ndarray:
         """Local clock error (local - true) at uniform times ``t``."""
@@ -129,6 +143,40 @@ class PathEvent:
     queue_scale: float = 1.0
     load: Optional[float] = None
     loss: Optional[float] = None
+    delay_ramp: float = 0.0  # linear ramp of one-way delay (s/s) starting at ``start``
+    cyclic_amp: float = 0.0  # sinusoidal modulation amplitude of one-way delay (s)
+    cyclic_period: float = 0.0  # sinusoidal modulation period (s)
+
+
+def _draw_queue(mean_q: float, load: float, n: int, rng, burst_corr: float = 0.0,
+                pareto_alpha: Optional[float] = None) -> np.ndarray:
+    """Draw one-way queueing delay with optional AR(1) burstiness and Pareto heavy tail."""
+    if mean_q <= 0 or load <= 0:
+        return np.zeros(n, dtype=float)
+    if burst_corr and 0.0 < burst_corr < 1.0 and n > 0:
+        import math
+
+        rho = float(burst_corr)
+        scale_e = math.sqrt(1.0 - rho * rho)
+        eps = rng.normal(0.0, 1.0, n)
+        z = np.empty(n, dtype=float)
+        z[0] = eps[0]
+        for k in range(1, n):
+            z[k] = rho * z[k - 1] + scale_e * eps[k]
+        inv_s2 = 0.7071067811865476
+        u = np.array([0.5 * (1.0 + math.erf(float(v) * inv_s2)) for v in z], dtype=float)
+        active = u < load
+        u_mag = np.clip(u / max(load, 1e-12), 1e-12, 1.0 - 1e-12)
+        if pareto_alpha is not None and pareto_alpha > 1.0:
+            sc = mean_q * (pareto_alpha - 1.0)
+            q = sc * ((1.0 - u_mag) ** (-1.0 / pareto_alpha) - 1.0)
+        else:
+            q = -mean_q * np.log(1.0 - u_mag)
+        return np.where(active, q, 0.0)
+    if pareto_alpha is not None and pareto_alpha > 1.0:
+        sc = mean_q * (pareto_alpha - 1.0)
+        return sc * rng.pareto(pareto_alpha, n) * (rng.random(n) < load)
+    return rng.exponential(mean_q, n) * (rng.random(n) < load)
 
 
 @dataclass
@@ -145,10 +193,12 @@ class PathModel:
     queue_mean: float = 1e-3
     load: float = 0.5
     events: List[PathEvent] = field(default_factory=list)
+    burst_corr: float = 0.0  # AR(1) correlation in [0, 1) for bursty queueing
+    pareto_alpha: Optional[float] = None  # heavy-tail shape (> 1) replacing exponential queueing
 
     def sample(self, n: int, rng, rel: Optional[np.ndarray] = None) -> np.ndarray:
         floor = self.floor(n, rel)
-        q = rng.exponential(self.queue_mean, n) * (rng.random(n) < self.load)
+        q = _draw_queue(self.queue_mean, self.load, n, rng, self.burst_corr, self.pareto_alpha)
         if self.events and rel is not None:
             for ev in self.events:
                 if ev.queue_scale != 1.0 or ev.load is not None:
@@ -156,17 +206,24 @@ class PathModel:
                     if not on.any():
                         continue
                     load = self.load if ev.load is None else ev.load
-                    q2 = rng.exponential(self.queue_mean * ev.queue_scale, n) * (rng.random(n) < load)
+                    q2 = _draw_queue(self.queue_mean * ev.queue_scale, load, n, rng, self.burst_corr, self.pareto_alpha)
                     q = np.where(on, q2, q)
         return floor + q
 
     def floor(self, n: int, rel: Optional[np.ndarray] = None) -> np.ndarray:
-        """The queue-free delay (propagation, with route changes) at each sample."""
+        """The queue-free delay (propagation, with route changes, ramps and cyclic asymmetry) at each sample."""
         d: np.ndarray = np.full(n, float(self.base))
         if self.events and rel is not None:
             for ev in self.events:
+                on = (rel >= ev.start) & (rel < ev.end)
+                if not on.any():
+                    continue
                 if ev.base_delta:
-                    d = np.where((rel >= ev.start) & (rel < ev.end), d + ev.base_delta, d)
+                    d = np.where(on, d + ev.base_delta, d)
+                if ev.delay_ramp:
+                    d = np.where(on, d + ev.delay_ramp * (rel - ev.start), d)
+                if ev.cyclic_amp and ev.cyclic_period > 0:
+                    d = np.where(on, d + ev.cyclic_amp * np.sin(2.0 * np.pi * (rel - ev.start) / ev.cyclic_period), d)
         return d
 
     def loss_mask(self, rel: np.ndarray, rng) -> np.ndarray:
@@ -309,6 +366,12 @@ def simulate_ntp(sc: Optional[Scenario] = None, name: str = "simulated"):
     theta = -x_local  # true offset, server - local
     spec = ServerSpec(name=name, forward=sc.forward, backward=sc.backward, noise=sc.server_noise, trace=sc.trace)
     meas = _measure(t, rel, theta, spec, sc.loss, rng, name, **_protocol_options(sc))
+    k_err = sc.clock.kernel_error(rel)
+    if np.any(k_err):
+        keep_mask = np.isin(t, meas.t)
+        theta_os = (theta - k_err)[keep_mask]
+        meas.extra["true_offset"] = theta_os
+        meas.extra["kernel_error"] = k_err[keep_mask]
     meas.meta["scenario"] = repr(sc)
     truth = TimeSeries(meas.t, meas.extra["true_offset"], name=f"{name} (truth)", source_format="simulated")
     return meas, truth
@@ -342,8 +405,15 @@ def simulate_multi(sc: Scenario, name: str = "simulated"):
         theta = np.interp(t, grid, theta_grid)
         if sc.clock.white_pm:
             theta = theta - rng.normal(0.0, sc.clock.white_pm, t.size)
-        out.append(_measure(t, t - grid[0], theta, spec, sc.loss, rng, f"{name} [{spec.name}]", **_protocol_options(sc)))
-    truth = TimeSeries(grid, theta_grid, name=f"{name} (truth)", source_format="simulated")
+        m_i = _measure(t, t - grid[0], theta, spec, sc.loss, rng, f"{name} [{spec.name}]", **_protocol_options(sc))
+        k_err_i = sc.clock.kernel_error(t - grid[0])
+        if np.any(k_err_i):
+            keep_mask = np.isin(t, m_i.t)
+            m_i.extra["true_offset"] = m_i.extra["true_offset"] - k_err_i[keep_mask]
+            m_i.extra["kernel_error"] = k_err_i[keep_mask]
+        out.append(m_i)
+    k_grid = sc.clock.kernel_error(grid - grid[0])
+    truth = TimeSeries(grid, theta_grid - k_grid, name=f"{name} (truth)", source_format="simulated")
     return out, truth
 
 
@@ -401,6 +471,19 @@ PRESETS: Dict[str, Scenario] = {
             ServerSpec("c", PathModel(base=6e-3), PathModel(base=7e-3), bias=40e-3),
             ServerSpec("d", PathModel(base=12e-3), PathModel(base=12e-3, queue_mean=4e-3), step_at=12 * 3600, step=100e-3),
         ],
+    ),
+    # Gradual asymmetric delay attack (+2 us/s one-way for 4 h -> ~28.8 ms peak delay shift).
+    "delay-attack": Scenario(
+        forward=PathModel(events=[PathEvent(start=6 * 3600, end=10 * 3600, delay_ramp=2e-6)]),
+    ),
+    # Cyclic path asymmetry attack in the spirit of PTPsec (50 us sinusoidal one-way delay, 600 s period).
+    "cyclic-asymmetry": Scenario(
+        duration=4 * 3600, poll=1.0, protocol="ptp",
+        clock=ClockModel(freq_offset=8e-6, white_fm_adev1=1e-10, rw_fm_adev1=1e-13, white_pm=0.0),
+        forward=PathModel(base=4e-6, queue_mean=1e-6, load=0.3,
+                          events=[PathEvent(start=1800, end=3 * 3600, cyclic_amp=50e-6, cyclic_period=600.0)]),
+        backward=PathModel(base=4e-6, queue_mean=1e-6, load=0.3),
+        server_noise=8e-9,
     ),
     # Twenty-four servers; an attacker controls the first three and shifts them by +60 ms at 6 h. A client
     # configured with the first four follows the attacker (three of its four agree); Khronos (RFC 9523)
