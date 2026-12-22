@@ -81,6 +81,24 @@ class ClockModel:
     kernel_offset_step: float = 0.0
     kernel_skew_at: Optional[float] = None
     kernel_skew: float = 0.0
+    #: optional external temperature series (TimeSeries in C/K) and quadratic tempco (s/s / K^2)
+    temp_series: Optional[Any] = None
+    temp_quad: float = 0.0
+    temp_ref: Optional[float] = None
+
+    def _thermal_phase(self, t: np.ndarray, rel: np.ndarray) -> np.ndarray:
+        if self.temp_series is not None and (self.tempco or self.temp_quad):
+            ts = self.temp_series.sorted()
+            temp_vals = np.interp(t, ts.t, ts.offset)
+            t0_ref = float(np.median(temp_vals)) if self.temp_ref is None else float(self.temp_ref)
+            d_t = temp_vals - t0_ref
+            y_t = self.tempco * d_t + self.temp_quad * (d_t ** 2)
+            return np.concatenate((np.array([0.0]), np.cumsum(0.5 * (y_t[:-1] + y_t[1:]) * np.diff(t))))
+        if self.tempco and self.temp_amplitude:
+            w = 2 * np.pi / self.temp_period
+            # y(t) = tempco * A * sin(w t)  ->  x(t) = tempco * A * (1 - cos(w t)) / w
+            return self.tempco * self.temp_amplitude * (1 - np.cos(w * rel)) / w
+        return np.zeros(t.size, dtype=float)
 
     def kernel_error(self, rel: np.ndarray) -> np.ndarray:
         """OS/kernel-injected clock error (offset step and/or frequency skew), seconds."""
@@ -102,9 +120,7 @@ class ClockModel:
             from .noisefit import simulate as _powerlaw
 
             x = x + _powerlaw({int(a): float(v) for a, v in self.h_alpha.items()}, n, tau0, rng)
-            if self.tempco and self.temp_amplitude:
-                w = 2 * np.pi / self.temp_period
-                x = x + self.tempco * self.temp_amplitude * (1 - np.cos(w * rel)) / w
+            x = x + self._thermal_phase(t, rel)
             return x
         if self.white_fm_adev1:
             # white FM: ADEV(tau) = sqrt(h0 / (2 tau)); random-walk phase step
@@ -123,10 +139,7 @@ class ClockModel:
         if self.flicker_pm:
             f = powerlaw_phase(n, 1, 1.0, rng)
             x = x + self.flicker_pm * (f - f.mean()) / (f.std() or 1.0)
-        if self.tempco and self.temp_amplitude:
-            w = 2 * np.pi / self.temp_period
-            # y(t) = tempco * A * sin(w t)  ->  x(t) = tempco * A * (1 - cos(w t)) / w
-            x = x + self.tempco * self.temp_amplitude * (1 - np.cos(w * rel)) / w
+        x = x + self._thermal_phase(t, rel)
         return x
 
 

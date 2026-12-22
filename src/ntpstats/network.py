@@ -16,7 +16,7 @@ or simulated data).
 
 from __future__ import annotations
 
-from typing import Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -124,3 +124,76 @@ def min_delay_filter(series: TimeSeries, window: int = 8) -> TimeSeries:
     out.name = f"{series.name} (min-delay/{w})"
     out.meta["derived_from"] = series.name
     return out
+
+
+def pdv_metrics(
+    series: TimeSeries,
+    window: float = 200.0,
+    cluster: Optional[float] = None,
+    percentile: float = 1.0,
+    band: Tuple[float, float] = (1.0, 5.0),
+    floor_quantile: float = 0.01,
+) -> Dict[str, Any]:
+    """ITU-T G.8260 Amd. 1 (2024) packet-delay-variation metrics over consecutive windows.
+
+    Computes floor-delay determination (global minimum and robust quantile
+    floor), floor packet percentage (FPP), percentile delay, band mean, narrowest
+    5 % cluster range, per-window floor drift, and flags exceptional windows
+    where FPP drops to 0 or the window floor shifts by more than ``3 * cluster``.
+    """
+    import math
+
+    d = _delay(series)
+    t = series.t
+    ok = np.isfinite(d)
+    t, d = t[ok], d[ok]
+    if d.size < 3:
+        raise ValueError("need at least 3 delay samples")
+    g_floor = float(np.min(d))
+    r_floor = float(np.percentile(d, 100.0 * floor_quantile))
+    cw = float(cluster) if cluster is not None else max(0.1 * float(np.median(d - g_floor)), 150e-6)
+    nwin = int(np.floor((t[-1] - t[0]) / window)) + 1
+    edges = t[0] + window * np.arange(nwin + 1)
+    idx = np.searchsorted(t, edges)
+    wt, fpp, pct_v, band_v, crange, wfloor = [], [], [], [], [], []
+    exceptional = 0
+    for a, b, e in zip(idx[:-1], idx[1:], edges[:-1]):
+        if b <= a:
+            continue
+        seg = np.sort(d[a:b])
+        wt.append(float(e))
+        fpp_w = float(100.0 * np.mean(seg <= g_floor + cw))
+        fpp.append(fpp_w)
+        pct_v.append(float(np.percentile(seg, percentile) - g_floor))
+        lo_b = float(np.percentile(seg, band[0]))
+        hi_b = float(np.percentile(seg, band[1]))
+        in_band = seg[(seg >= lo_b) & (seg <= hi_b)]
+        band_v.append(float(np.mean(in_band) - g_floor) if in_band.size else float(seg[0] - g_floor))
+        k = max(1, int(math.ceil(0.05 * seg.size)))
+        spans = seg[k - 1:] - seg[: seg.size - k + 1]
+        crange.append(float(np.min(spans)))
+        wf = float(seg[0])
+        wfloor.append(wf)
+        if fpp_w == 0.0 or (wf - g_floor) > 3.0 * cw:
+            exceptional += 1
+    return {
+        "global_floor": g_floor,
+        "robust_floor": r_floor,
+        "cluster_width": cw,
+        "window": float(window),
+        "windows": len(wt),
+        "fpp_min": float(min(fpp)) if fpp else float("nan"),
+        "fpp_median": float(np.median(fpp)) if fpp else float("nan"),
+        "percentile_pdv_median": float(np.median(pct_v)) if pct_v else float("nan"),
+        "percentile_pdv_max": float(max(pct_v)) if pct_v else float("nan"),
+        "band_mean_median": float(np.median(band_v)) if band_v else float("nan"),
+        "cluster_range_median": float(np.median(crange)) if crange else float("nan"),
+        "floor_drift_pp": float(max(wfloor) - min(wfloor)) if wfloor else float("nan"),
+        "exceptional_windows": int(exceptional),
+        "t": wt,
+        "fpp": fpp,
+        "pct_delay": pct_v,
+        "band_mean": band_v,
+        "cluster_range": crange,
+        "window_floor": wfloor,
+    }

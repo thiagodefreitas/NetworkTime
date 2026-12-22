@@ -41,18 +41,18 @@ from .events import Event, clock_consistency, cyclic_asymmetry
 from .events import detect as detect_events
 from .filters import kalman_series
 from .hat import HatResult, hat_series
-from .holdover import HoldoverResult, holdover_series
+from .holdover import HoldoverResult, fit_temperature, holdover_series
 from .khronos import capture_probability, interop_khronos, khronos_closed, khronos_combine, khronos_guard, khronos_round
 from .masks import Mask, load_mask
 from .masks import check as check_mask
-from .network import delay_stats, floor_packet_percentage, min_delay_filter, wedge
+from .network import delay_stats, floor_packet_percentage, min_delay_filter, pdv_metrics, wedge
 from .noisefit import NoiseFit
 from .noisefit import fit_series as fit_noise
 from .parsers import ParseError, all_formats, detect_format, load, load_one
 from .plugins import DetectorPlugin, ParserPlugin
 from .polladvice import PollAdvice, poll_advice
 from .profiles import load_profile
-from .ptpsim import ChainResult, ChainScenario, Link, LinRegServo, PIServo, simulate_chain
+from .ptpsim import ChainResult, ChainScenario, Link, LinRegServo, PIServo, ieee8021as_bound, simulate_chain
 from .refcheck import calibrate_asymmetry
 from .report import bench_report, dataset_report
 from .research import interop_robustness
@@ -68,6 +68,7 @@ from .stability import (
     compute,
     compute_many,
     dynamic,
+    gapped_freq_adev,
     identify_noise,
     series_stability,
 )
@@ -82,14 +83,15 @@ __all__ = [
     "TimeSeries", "load", "load_one", "load_large", "iter_chunks", "detect_format", "all_formats",
     "ParseError", "load_profile", "to_pandas", "from_pandas", "read_parquet", "write_parquet",
     # stability
-    "KINDS", "compute", "compute_many", "series_stability", "dynamic", "StabilityResult", "DynamicResult",
+    "KINDS", "compute", "compute_many", "series_stability", "dynamic", "gapped_freq_adev", "StabilityResult",
+    "DynamicResult",
     "edf", "chi2_interval", "identify_noise",
     # analysis and network
     "summary", "compare", "detrend", "remove_outliers", "format_seconds",
-    "delay_stats", "wedge", "floor_packet_percentage", "min_delay_filter",
+    "delay_stats", "wedge", "floor_packet_percentage", "min_delay_filter", "pdv_metrics",
     # metrology
     "series_spectrum", "Spectrum", "fit_noise", "NoiseFit", "hat_series", "HatResult",
-    "holdover_series", "HoldoverResult", "poll_advice", "PollAdvice",
+    "holdover_series", "HoldoverResult", "fit_temperature", "poll_advice", "PollAdvice",
     # time error, masks and assurance
     "time_error", "TimeErrorResult", "check_time_error", "Mask", "load_mask", "check_mask",
     "audit", "AuditConfig", "detect_events", "Event", "cyclic_asymmetry", "clock_consistency",
@@ -100,7 +102,7 @@ __all__ = [
     "simulate_ntp", "simulate_multi", "load_scenarios", "run_bench", "score",
     # traces, PTP chains and network simulators (2.16-2.17)
     "DelayTrace", "TracePath", "load_trace", "trace_from_series",
-    "ChainScenario", "Link", "ChainResult", "simulate_chain", "PIServo", "LinRegServo",
+    "ChainScenario", "Link", "ChainResult", "simulate_chain", "ieee8021as_bound", "PIServo", "LinRegServo",
     "read_omnetpp_vec", "write_omnetpp_vec", "inet_oscillator",
     # clock-discipline models (3.6, 3.11)
     "ntpd_discipline", "lockclock", "chrony_discipline", "chrony_multi_discipline", "statime_discipline",

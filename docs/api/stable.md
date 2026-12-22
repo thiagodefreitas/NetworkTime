@@ -57,8 +57,9 @@ change in a minor release (always noted in the changelog).
 
 | Name | What it is |
 |---|---|
-| `KINDS` | the statistics: ADEV, MDEV, TDEV, HDEV, totals, Theo, MTIE, TIErms |
+| `KINDS` | the statistics: ADEV, MDEV, TDEV, HDEV, PDEV, totals, Theo, MTIE, TIErms |
 | `compute`, `compute_many`, `series_stability` | deviations with confidence intervals and noise ID ([stability](stability.md)) |
+| `gapped_freq_adev` | Galleani–Sesia corrected AVAR for gapped fractional-frequency data (3.12, [stability](stability.md)) |
 | `dynamic` | sliding-window stability |
 | `StabilityResult`, `DynamicResult` | results (`to_dataframe()`, `to_xarray()`) |
 | `edf`, `chi2_interval`, `identify_noise` | degrees of freedom, intervals, power-law noise identification ([edf](edf.md)) |
@@ -68,7 +69,7 @@ change in a minor release (always noted in the changelog).
 | Name | What it is |
 |---|---|
 | `summary`, `compare`, `detrend`, `remove_outliers`, `format_seconds` | ([analysis](analysis.md)) |
-| `delay_stats`, `wedge`, `floor_packet_percentage`, `min_delay_filter` | ([network](network.md)) |
+| `delay_stats`, `wedge`, `floor_packet_percentage`, `min_delay_filter`, `pdv_metrics` | packet-network delay metrics and G.8260 Amd. 1 PDV ([network](network.md)) |
 
 ## Metrology
 
@@ -76,8 +77,8 @@ change in a minor release (always noted in the changelog).
 |---|---|
 | `series_spectrum`, `Spectrum` | phase/frequency PSD and L(f) ([spectrum](spectrum.md)) |
 | `fit_noise`, `NoiseFit` | power-law noise model h₋₂…h₂ with intervals (`ntpstats.noisefit.fit_series`, [noisefit](noisefit.md)) |
-| `hat_series`, `HatResult` | N-cornered hat and Groslambert covariance ([hat](hat.md)) |
-| `holdover_series`, `HoldoverResult` | holdover prediction ([holdover](holdover.md)) |
+| `hat_series`, `HatResult` | N-cornered hat and Groslambert covariance, with optional KLTS Bayesian intervals (`ci_method="klts"`, [hat](hat.md)) |
+| `holdover_series`, `HoldoverResult`, `fit_temperature` | holdover prediction and thermal-sensitivity compensation ([holdover](holdover.md)) |
 | `poll_advice`, `PollAdvice` | predicted error versus poll interval, longest interval within a target (3.6, [polladvice](polladvice.md)) |
 
 ## Time error, masks and assurance
@@ -108,7 +109,7 @@ change in a minor release (always noted in the changelog).
 | Name | What it is |
 |---|---|
 | `load_trace`, `trace_from_series`, `DelayTrace`, `TracePath` | per-direction delays of a capture or log, and their replay in the simulator ([trace](trace.md), [Trace replay](../research-bench.md)) |
-| `ChainScenario`, `Link`, `simulate_chain`, `ChainResult`, `PIServo`, `LinRegServo` | PTP grandmaster and boundary-clock chains with servo models ([ptpsim](ptpsim.md)) |
+| `ChainScenario`, `Link`, `simulate_chain`, `ieee8021as_bound`, `ChainResult`, `PIServo`, `LinRegServo` | PTP grandmaster and boundary/transparent-clock chains (E2E/P2P, SyncE, Classes A–D) with servo models and IEEE 802.1AS worst-case bounds ([ptpsim](ptpsim.md)) |
 | `read_omnetpp_vec`, `write_omnetpp_vec`, `inet_oscillator` | OMNeT++/INET vector files and oscillator settings ([simio](simio.md)) |
 
 ## Reports and extension points

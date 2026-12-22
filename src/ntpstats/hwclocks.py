@@ -285,3 +285,47 @@ def port_summary(ports: List[Tuple[int, str]]) -> Dict[str, object]:
     return {"ports": float(len(ports)), "port_states": " ".join(f"{p}:{s}" for p, s in ports),
             "slave_port": float(recv[0]) if recv else float("nan"),
             "faulty_ports": float(sum(s == "FAULTY" for _, s in ports))}
+
+
+# ----------------------------------------------------------- hwmon temperature
+def _read_text(path: str) -> Optional[str]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return None
+
+
+def read_hwmon_temperature(sensor: Optional[str] = None, sysfs_root: str = "/sys/class/hwmon") -> Dict[str, object]:
+    """Read Linux ``hwmon`` temperature sensors (millidegrees C -> Celsius).
+
+    If ``sensor`` is given, selects the first sensor whose chip ``name``,
+    ``temp*_label`` or path contains ``sensor`` (case-insensitive).
+    """
+    import glob
+
+    pattern = os.path.join(sysfs_root, "hwmon*", "temp*_input")
+    readings: List[Dict[str, object]] = []
+    match_key = sensor.lower() if sensor else None
+    for path in sorted(glob.glob(pattern)):
+        hdir = os.path.dirname(path)
+        idx = os.path.basename(path)[4:].split("_", 1)[0]
+        chip = _read_text(os.path.join(hdir, "name")) or os.path.basename(hdir)
+        lbl = _read_text(os.path.join(hdir, f"temp{idx}_label")) or f"temp{idx}"
+        label = f"{chip}/{lbl}"
+        raw = _read_text(path)
+        if raw is None:
+            continue
+        try:
+            celsius = int(raw.strip()) / 1000.0
+        except ValueError:
+            continue
+        rec: Dict[str, object] = {"sensor": label, "celsius": celsius, "path": path}
+        if match_key is None or match_key in label.lower() or match_key in path.lower():
+            readings.append(rec)
+    if not readings:
+        hint = f" matching {sensor!r}" if sensor else ""
+        raise SourceError(f"no readable hwmon temperature sensor{hint} under {sysfs_root}")
+    first = readings[0]
+    return {"time": time.time(), "celsius": first["celsius"], "sensor": first["sensor"],
+            "path": first["path"], "readings": readings}

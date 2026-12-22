@@ -431,7 +431,7 @@ def cmd_hat(args):
     series = _load_args(args)
     if len(series) < 3:
         raise SystemExit("hat: give at least three sources (files, or --all-peers on a multi-peer log)")
-    r = hat_series(series, method=args.method, ci=args.ci)
+    r = hat_series(series, method=args.method, ci=args.ci, ci_method=args.ci_method)
     if args.json:
         print(json.dumps(r.as_dict(), indent=2, default=float))
         return 0
@@ -459,10 +459,12 @@ def cmd_holdover(args):
     limits = [_value(v) for v in (args.limit or [])]
     horizon = _duration(args.horizon)
     window = _duration(args.window) if args.window else None
+    temp_series = load_one(args.temperature) if args.temperature else None
     rc, out = 0, []
     for s in _load_args(args):
         r = holdover_series(s, horizon, source=args.source, model=args.model, window=window, ci=args.ci,
-                            limits=limits, uncertainty=args.uncertainty)
+                            limits=limits, uncertainty=args.uncertainty,
+                            temperature=temp_series, temp_swing=args.temp_swing)
         d = {"name": s.name, **r.as_dict()}
         if args.backtest:
             _, x, tau0 = phase_from(s, args.source)
@@ -493,6 +495,10 @@ def cmd_holdover(args):
                   f"expected after {format_seconds(mean) if mean else f'> {format_seconds(horizon)}'}")
         if "warning" in r.meta:
             print(f"  note: {r.meta['warning']}")
+        if "thermal" in r.meta:
+            th = r.meta["thermal"]
+            print(f"  thermal: tempco {th['tempco'] * 1e9:+.2f} ppb/K (±{th['tempco_se'] * 1e9:.2f}), "
+                  f"R² {th['r2']:.3f}")
         if "backtest" in d and "error" in d["backtest"]:
             print(f"  backtest not possible: {d['backtest']['error']}")
         elif "backtest" in d:
@@ -896,7 +902,19 @@ def cmd_chain(args):
     kw = {k: v for k, v in (("hops", args.hops), ("servo", args.servo), ("duration", args.duration),
                             ("sync_rate", args.sync_rate), ("delay_rate", args.delay_rate),
                             ("asymmetry_spread", args.asymmetry_spread), ("warmup", args.warmup),
-                            ("seed", args.seed)) if v is not None}
+                            ("seed", args.seed), ("delay_mechanism", args.delay_mechanism)) if v is not None}
+    if args.synce:
+        kw["synce"] = True
+    if args.tc_hops:
+        total_hops = kw.get("hops", sc.hops)
+        nt = ["bc"] * total_hops
+        for tok in args.tc_hops.split(","):
+            if tok.strip():
+                idx_h = int(tok.strip()) - 1
+                if not 0 <= idx_h < total_hops:
+                    raise SystemExit(f"--tc-hops entry {tok!r} out of range 1..{total_hops}")
+                nt[idx_h] = "tc"
+        kw["node_types"] = tuple(nt)
     opts = dict(sc.servo_options)
     opts.update({k: v for k, v in (("kp", args.kp), ("ki", args.ki)) if v is not None})
     sc = replace(sc, link=link, servo_options=opts, **kw)
@@ -1052,7 +1070,7 @@ def cmd_plot(args):
 
 def cmd_network(args):
     from .analysis import detrend as _detrend
-    from .network import delay_stats, floor_packet_percentage
+    from .network import delay_stats, floor_packet_percentage, pdv_metrics
 
     for s in _load_args(args):
         # offset statistics are meaningless while a frequency offset dominates
@@ -1063,8 +1081,12 @@ def cmd_network(args):
         except ValueError as exc:
             print(f"{s.name}: {exc}", file=sys.stderr)
             continue
+        pdv = pdv_metrics(s, window=args.window, cluster=args.cluster) if args.pdv else None
         if args.json:
-            print(json.dumps({"name": s.name, **d}, indent=2))
+            doc = {"name": s.name, **d}
+            if pdv is not None:
+                doc["pdv"] = pdv
+            print(json.dumps(doc, indent=2))
             continue
         print(f"== {s.name}")
         print(f"   delay        min {format_seconds(d['delay_min'])}, median {format_seconds(d['delay_median'])}, "
@@ -1077,6 +1099,12 @@ def cmd_network(args):
         if fpp.size:
             print(f"   FPP          window {args.window:g} s: min {fpp.min():.1f}%, median {np.median(fpp):.1f}% "
                   f"({fpp.size} windows)")
+        if pdv is not None:
+            print(f"   G.8260 PDV   robust floor {format_seconds(pdv['robust_floor'])}, "
+                  f"p1 PDV med {format_seconds(pdv['percentile_pdv_median'])}, "
+                  f"band mean {format_seconds(pdv['band_mean_median'])}, "
+                  f"5% cluster {format_seconds(pdv['cluster_range_median'])}, "
+                  f"exceptional {pdv['exceptional_windows']}/{pdv['windows']}")
 
 
 def cmd_filter(args):
@@ -1660,6 +1688,8 @@ def build_parser() -> argparse.ArgumentParser:
     _common(s)
     s.add_argument("--method", choices=("gcov", "3ch", "nch"), default="gcov")
     s.add_argument("--ci", type=float, default=0.95)
+    s.add_argument("--ci-method", choices=("normal", "klts"), default="normal",
+                   help="confidence interval method: normal approximation or KLTS Bayesian (valid down to 1 DOF)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_hat)
 
@@ -1676,6 +1706,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--uncertainty", type=int, default=40,
                    help="bootstrap noise models mixed into the envelope (0: point estimate only)")
     s.add_argument("--backtest", type=int, metavar="N", help="check calibration on N simulated losses in the log")
+    s.add_argument("--temperature", metavar="FILE", help="temperature series (CSV/log, offset column in C/K) for thermal compensation")
+    s.add_argument("--temp-swing", type=float, metavar="K", help="expected temperature swing (K) during holdover")
     s.add_argument("--min-holdover", metavar="DURATION", help="exit 3 unless the first limit holds this long")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_holdover)
@@ -1767,8 +1799,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--pdv", type=_time_value, help="mean queueing delay between boundary clocks (switches without "
                                                   "PTP support), e.g. 2us")
     s.add_argument("--trace", help="replay the delays of a capture or log on every link (bootstrap)")
-    s.add_argument("--class", dest="cls", choices=("A", "B", "C"), default="B",
+    s.add_argument("--class", dest="cls", choices=("A", "B", "C", "D"), default="B",
                    help="per-hop limits of a G.8273.2 T-BC class (default B)")
+    s.add_argument("--synce", action="store_true", help="enable physical-layer SyncE frequency lock on BC nodes")
+    s.add_argument("--delay-mechanism", choices=("e2e", "p2p"), help="PTP delay mechanism (default e2e)")
+    s.add_argument("--tc-hops", metavar="LIST", help="comma-separated 1-based hop numbers modelled as T-TCs")
     s.add_argument("--limits", help="file of per-hop 'metric,value' limits instead of a class "
                                     "(max_te, cte, dte_l_mtie, dte_h_pp, ...)")
     s.add_argument("--budget", type=_time_value, default=1.1e-6,
@@ -1856,6 +1891,7 @@ def build_parser() -> argparse.ArgumentParser:
     _common(s)
     s.add_argument("--cluster", type=float, help="cluster width above floor delay, s")
     s.add_argument("--window", type=float, default=200.0, help="FPP window, s (G.8260 uses 200 s)")
+    s.add_argument("--pdv", action="store_true", help="include ITU-T G.8260 Amd. 1 PDV metrics")
     s.add_argument("--detrend", choices=("linear", "quadratic"), help="trend removed before offset stats (default linear)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_network)

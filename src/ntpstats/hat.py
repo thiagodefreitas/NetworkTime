@@ -105,11 +105,65 @@ def _pair_avar(X, i, j, tau0, ms):
     return r
 
 
+def _klts_interval(s_aa: float, s_bb: float, s_ab: float, nu: float, ci: float) -> Tuple[float, float]:
+    """KLTS Bayesian credible interval (deviation) for source ``i`` from triplet covariance ``S``.
+
+    Marginalises the Wishart likelihood over ``(v_j, v_k) >= 0`` under a flat
+    positive prior on ``(v_i, v_j, v_k)`` (Lantz, Calosso, Rubiola et al.,
+    IEEE TUFFC 2019), remaining valid down to ``nu = 1`` degree of freedom.
+    """
+    s_aa = max(float(s_aa), 1e-300)
+    s_bb = max(float(s_bb), 1e-300)
+    max_cov = 0.999 * float(np.sqrt(s_aa * s_bb))
+    s_ab_c = float(np.clip(s_ab, -max_cov, max_cov))
+    nu_e = max(float(nu), 1.0)
+    scale = max(s_aa, s_bb)
+    hi_max = scale * max(12.0, 24.0 / np.sqrt(nu_e))
+    v_grid = np.concatenate((np.array([0.0]), np.geomspace(1e-4 * scale, hi_max, 59)))
+    post = np.empty(v_grid.size, dtype=float)
+    # Use a compact 14x14 log-spaced positive grid for (v_j, v_k).
+    vj_base = np.geomspace(1e-3 * scale, max(6.0 * s_aa, 1e-3 * scale), 14)
+    vk_base = np.geomspace(1e-3 * scale, max(6.0 * s_bb, 1e-3 * scale), 14)
+    dvj = np.gradient(vj_base)
+    dvk = np.gradient(vk_base)
+    vj, vk = np.meshgrid(vj_base, vk_base, indexing="ij")
+    log_w = np.log(np.outer(dvj, dvk))
+    log_p = np.empty(v_grid.size, dtype=float)
+    for idx, vi in enumerate(v_grid):
+        det = vi * (vj + vk) + vj * vk
+        tr = ((vi + vk) * s_aa + (vi + vj) * s_bb - 2.0 * vi * s_ab_c) / det
+        ll = -0.5 * nu_e * (np.log(det) + tr) + log_w
+        m = float(np.max(ll))
+        log_p[idx] = m + float(np.log(np.sum(np.exp(ll - m))))
+    log_p -= float(np.max(log_p))
+    post = np.exp(log_p)
+    dv = np.gradient(v_grid)
+    cdf = np.cumsum(post * dv)
+    total = float(cdf[-1])
+    if total <= 0 or not np.isfinite(total):
+        return 0.0, float(np.sqrt(max(s_ab_c, scale)))
+    cdf /= total
+    alpha = (1.0 - float(ci)) / 2.0
+    lo_v = float(np.interp(alpha, cdf, v_grid))
+    hi_v = float(np.interp(1.0 - alpha, cdf, v_grid))
+    if cdf[0] > alpha:
+        lo_v = 0.0
+        hi_v = float(np.interp(float(ci), cdf, v_grid))
+    return float(np.sqrt(max(lo_v, 0.0))), float(np.sqrt(max(hi_v, 0.0)))
+
+
 def hat(X: np.ndarray, tau0: float, names: Optional[Sequence[str]] = None, method: str = "gcov",
-        taus="octave", ci: float = 0.683) -> HatResult:
-    """Individual Allan variances of the N sources in the rows of ``X`` (phase, s; NaN = gap)."""
+        taus="octave", ci: float = 0.683, ci_method: str = "normal") -> HatResult:
+    """Individual Allan variances of the N sources in the rows of ``X`` (phase, s; NaN = gap).
+
+    ``ci_method="normal"`` (default) propagates pairwise variances;
+    ``ci_method="klts"`` uses KLTS Bayesian credible intervals valid down to
+    1 degree of freedom (Lantz, Calosso, Rubiola et al., IEEE TUFFC 2019).
+    """
     if method not in METHODS:
         raise ValueError(f"method must be one of {', '.join(METHODS)}")
+    if ci_method not in ("normal", "klts"):
+        raise ValueError("ci_method must be 'normal' or 'klts'")
     X = np.asarray(X, dtype=float)
     n = X.shape[0]
     if n < 3:
@@ -159,13 +213,37 @@ def hat(X: np.ndarray, tau0: float, names: Optional[Sequence[str]] = None, metho
                     v.append((s_ij * s_ik + g * g) / terms)
                 var[i, t] = np.mean(est) if est else np.nan
                 sd[i, t] = np.sqrt(np.mean(v) / max(len(v), 1)) if v else np.nan
-    z = NormalDist().inv_cdf(0.5 + ci / 2)
-    lo_v, hi_v = var - z * sd, var + z * sd
-    lo = np.sqrt(np.clip(lo_v, 0, None))
-    hi = np.sqrt(np.clip(hi_v, 0, None))
+    lo: np.ndarray
+    hi: np.ndarray
+    if ci_method == "klts":
+        lo = np.zeros((n, T), dtype=float)
+        hi = np.zeros((n, T), dtype=float)
+        for i in range(n):
+            others = [j for j in range(n) if j != i]
+            for t, m in enumerate(ms):
+                los, his = [], []
+                for j, k in itertools.combinations(others, 2):
+                    a, b = _d2(X[i] - X[j], int(m)), _d2(X[i] - X[k], int(m))
+                    ok = np.isfinite(a) & np.isfinite(b)
+                    if ok.sum() < 2:
+                        continue
+                    g = float(np.mean(a[ok] * b[ok])) / (2 * (int(m) * tau0) ** 2)
+                    s_ij = float(pv[(min(i, j), max(i, j))][t])
+                    s_ik = float(pv[(min(i, k), max(i, k))][t])
+                    nu = float(min(pe[(min(i, j), max(i, j))][t], pe[(min(i, k), max(i, k))][t]))
+                    lv, hv = _klts_interval(s_ij, s_ik, g, nu, ci)
+                    los.append(lv)
+                    his.append(hv)
+                lo[i, t] = float(np.mean(los)) if los else 0.0
+                hi[i, t] = float(np.mean(his)) if his else float("nan")
+    else:
+        z = NormalDist().inv_cdf(0.5 + ci / 2)
+        lo_v, hi_v = var - z * sd, var + z * sd
+        lo = np.sqrt(np.clip(lo_v, 0, None))
+        hi = np.sqrt(np.clip(hi_v, 0, None))
     out = HatResult(method, names, tau0, ms * tau0, var, lo, hi, ci,
                     {f"{names[i]}-{names[j]}": np.sqrt(pv[(i, j)]) for i, j in pairs},
-                    {"samples": int(X.shape[1])})
+                    {"samples": int(X.shape[1]), "ci_method": ci_method})
     neg = out.negative & np.isfinite(var)
     if neg.any():
         out.meta["negative_variances"] = int(neg.sum())
@@ -173,9 +251,9 @@ def hat(X: np.ndarray, tau0: float, names: Optional[Sequence[str]] = None, metho
 
 
 def hat_series(series: Sequence[TimeSeries], method: str = "gcov", tau0: Optional[float] = None,
-               max_gap: float = 3.0, taus="octave", ci: float = 0.683) -> HatResult:
+               max_gap: float = 3.0, taus="octave", ci: float = 0.683, ci_method: str = "normal") -> HatResult:
     """:func:`hat` on offset series measured by one client (or against one reference)."""
     grid, X, tau0 = align(series, tau0, max_gap)
-    r = hat(X, tau0, [s.name for s in series], method, taus, ci)
+    r = hat(X, tau0, [s.name for s in series], method, taus, ci, ci_method=ci_method)
     r.meta.update(start=float(grid[0]), end=float(grid[-1]))
     return r

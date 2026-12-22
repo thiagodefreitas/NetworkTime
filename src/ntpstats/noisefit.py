@@ -38,7 +38,7 @@ from .spectrum import Spectrum
 from .stability import NOISE_NAMES, StabilityResult
 
 ALPHAS = (2, 1, 0, -1, -2)
-FIT_KINDS = ("adev", "oadev", "mdev", "tdev", "hdev")
+FIT_KINDS = ("adev", "oadev", "mdev", "tdev", "hdev", "pdev")
 
 
 def q_from_h(h: float, alpha: int, tau0: float) -> float:
@@ -71,6 +71,8 @@ def _norm(kind: str, m: int, tau0: float) -> float:
         return 2.0 * m ** 4 * tau0 * tau0 * 3.0 / (m * tau0) ** 2
     if kind == "hdev":
         return 6.0 * m * m * tau0 * tau0
+    if kind == "pdev":
+        return 2.0 * (m * (m + 1) * (m + 2) * tau0 / 12.0) ** 2
     raise ValueError(f"no power-law model for {kind}")
 
 

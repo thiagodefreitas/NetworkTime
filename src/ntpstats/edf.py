@@ -61,6 +61,15 @@ def _estimator_filter(kind: str, m: int):
     elif kind == "hdev":
         c = np.zeros(3 * m + 1)
         c[[0, m, 2 * m, 3 * m]] = (1.0, -3.0, 3.0, -1.0)
+    elif kind == "pdev":
+        # Overlapping parabolic deviation (Vernotte et al., IEEE TUFFC 2016):
+        # z_i = sum_{j=0}^{m} (j - m/2) * (x[i+m+j] - x[i+j])
+        c = np.zeros(2 * m + 1)
+        for j in range(m):
+            c[j] = 0.5 * m - j
+        c[m] = -float(m)
+        for j in range(1, m + 1):
+            c[m + j] = j - 0.5 * m
     else:
         raise ValueError(f"no EDF model for {kind}")
     stride = m if kind == "adev" else 1

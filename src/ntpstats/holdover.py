@@ -248,10 +248,62 @@ def _core(x, tau0, horizon, h, model, window, ci, points, noise, drift_mean, unc
     return res, pred, xs, steps
 
 
+def fit_temperature(x: np.ndarray, temp: np.ndarray, tau0: float, degree: int = 1) -> dict:
+    """Fit oscillator fractional-frequency sensitivity to temperature ``T``.
+
+    Fits ``y = (x[k+1] - x[k]) / tau0 = c0 + c1 * (T - T_ref) (+ c2 * (T - T_ref)^2)``
+    by ordinary least squares over finite pairs, returning ``tempco`` (``c1``),
+    ``temp_quad`` (``c2``), ``tempco_se``, ``temp_ref``, ``r2``, ``samples``, and
+    the integrated ``phase_correction`` array (same shape as ``x``).
+    """
+    xa = np.asarray(x, dtype=float)
+    ta = np.asarray(temp, dtype=float)
+    if xa.shape != ta.shape or xa.ndim != 1:
+        raise ValueError("x and temp must be 1-D arrays of equal length")
+    if degree not in (1, 2):
+        raise ValueError("degree must be 1 or 2")
+    y = np.diff(xa) / float(tau0)
+    tm = 0.5 * (ta[:-1] + ta[1:])
+    ok = np.isfinite(y) & np.isfinite(tm)
+    if int(ok.sum()) < degree + 3:
+        raise ValueError("too few valid (phase, temperature) samples to fit tempco")
+    t_ref = float(np.median(tm[ok]))
+    dt_v = tm[ok] - t_ref
+    yv = y[ok]
+    X = np.vander(dt_v, degree + 1, increasing=True)
+    coef, *_ = np.linalg.lstsq(X, yv, rcond=None)
+    resid = yv - X @ coef
+    dof = max(int(yv.size - (degree + 1)), 1)
+    s2 = float(np.dot(resid, resid)) / dof
+    cov = s2 * np.linalg.pinv(X.T @ X)
+    tempco = float(coef[1])
+    tempco_se = float(np.sqrt(max(cov[1, 1], 0.0)))
+    temp_quad = float(coef[2]) if degree >= 2 else 0.0
+    sst = float(np.dot(yv - yv.mean(), yv - yv.mean()))
+    r2 = 1.0 - float(np.dot(resid, resid)) / sst if sst > 0 else 0.0
+    # Integrate thermal frequency contribution continuously across gaps.
+    fin_t = np.isfinite(ta)
+    t_fill = np.interp(np.arange(ta.size), np.flatnonzero(fin_t), ta[fin_t]) if fin_t.any() else np.zeros(ta.size)
+    d_full = t_fill - t_ref
+    y_therm = tempco * d_full + temp_quad * (d_full ** 2)
+    corr = np.concatenate((np.array([0.0]), np.cumsum(0.5 * (y_therm[:-1] + y_therm[1:]) * float(tau0))))
+    corr[~np.isfinite(xa)] = np.nan
+    return {
+        "tempco": tempco,
+        "tempco_se": tempco_se,
+        "temp_quad": temp_quad,
+        "temp_ref": t_ref,
+        "r2": r2,
+        "samples": int(yv.size),
+        "phase_correction": corr,
+    }
+
+
 def predict(x: np.ndarray, tau0: float, horizon: float, h: Optional[Dict[int, float]] = None,
             model: str = "frequency", window: Optional[float] = None, ci: float = 0.95,
             limits: Sequence[float] = (), points: int = 60, noise: Optional[NoiseFit] = None,
-            drift_mean: Optional[bool] = None, uncertainty: int = 40) -> HoldoverResult:
+            drift_mean: Optional[bool] = None, uncertainty: int = 40,
+            temperature: Optional[np.ndarray] = None, temp_swing: Optional[float] = None) -> HoldoverResult:
     """Holdover prediction from evenly sampled phase ``x`` (s, NaN = gap); the reference is lost after the last sample.
 
     ``h`` (power-law coefficients) defaults to a fit of ``x``. With
@@ -259,8 +311,31 @@ def predict(x: np.ndarray, tau0: float, horizon: float, h: Optional[Dict[int, fl
     the mean TIE (default: when the noise fit finds a drift, or always when
     ``h`` is given). ``uncertainty=N`` mixes N bootstrap noise models into
     the envelope, so the uncertainty of the fitted model is included.
+
+    When ``temperature`` (aligned array in C/K) is given, the linear thermal
+    frequency sensitivity is fitted and removed before predicting holdover; if
+    ``temp_swing`` (K) is also supplied, the calibration uncertainty
+    ``tempco_se * temp_swing * t`` is added in quadrature to ``sd`` and the
+    uncompensated thermal drift bound is recorded in ``meta["thermal"]``.
     """
-    res, *_ = _core(x, tau0, horizon, h, model, window, ci, points, noise, drift_mean, uncertainty)
+    thermal_meta: Optional[Dict[str, object]] = None
+    comp_bound = 0.0
+    x_use = np.asarray(x, dtype=float)
+    if temperature is not None:
+        tf = fit_temperature(x_use, temperature, tau0)
+        x_use = x_use - tf["phase_correction"]
+        thermal_meta = {k: v for k, v in tf.items() if k != "phase_correction"}
+        if temp_swing is not None and temp_swing > 0:
+            comp_bound = float(tf["tempco_se"] * temp_swing)
+            thermal_meta["temp_swing"] = float(temp_swing)
+            thermal_meta["uncompensated_drift_bound"] = float(abs(tf["tempco"]) * temp_swing)
+            thermal_meta["compensated_drift_bound"] = comp_bound
+    res, *_ = _core(x_use, tau0, horizon, h, model, window, ci, points, noise, drift_mean, uncertainty)
+    if thermal_meta is not None:
+        if temp_swing is not None and temp_swing > 0:
+            se_term = comp_bound * res.t
+            res.sd = np.sqrt(res.sd ** 2 + se_term ** 2)
+        res.meta["thermal"] = thermal_meta
     for lim in limits:
         res.limits[f"{lim:g}"] = res.time_to(float(lim))
     return res
@@ -324,11 +399,20 @@ def backtest(x: np.ndarray, tau0: float, horizon: float, trials: int = 20, train
             "h": {str(a): v for a, v in h.items()}, "per_trial": rows}
 
 
-def holdover_series(series: TimeSeries, horizon: float, source: str = "offset", **kw) -> HoldoverResult:
+def holdover_series(series: TimeSeries, horizon: float, source: str = "offset",
+                    temperature: Optional[TimeSeries] = None, temp_swing: Optional[float] = None,
+                    **kw) -> HoldoverResult:
     grid, x, tau0 = phase_from(series, source)
+    temp_arr: Optional[np.ndarray] = None
+    if temperature is not None:
+        ts = temperature.sorted()
+        temp_arr = np.interp(grid, ts.t, ts.offset)
+        kw["temperature"] = temp_arr
+    if temp_swing is not None:
+        kw["temp_swing"] = temp_swing
     r = predict(x, tau0, horizon, **kw)
     r.meta.update(name=series.name, source=source, loss_time=float(grid[-1]))
     return r
 
 
-__all__ = ["ALPHAS", "HoldoverResult", "backtest", "holdover_series", "phase_from", "predict"]
+__all__ = ["ALPHAS", "HoldoverResult", "backtest", "fit_temperature", "holdover_series", "phase_from", "predict"]

@@ -41,7 +41,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Union
 
 import numpy as np
 
-KINDS = ("adev", "oadev", "mdev", "tdev", "hdev", "totdev", "mtot", "ttot", "htot", "theo1", "theobr", "theoh",
+KINDS = ("adev", "oadev", "mdev", "tdev", "hdev", "pdev", "totdev", "mtot", "ttot", "htot", "theo1", "theobr", "theoh",
          "mtie", "tierms")
 
 #: Short description used in the UI / CLI.
@@ -51,6 +51,7 @@ DESCRIPTIONS = {
     "mdev": "Modified Allan deviation",
     "tdev": "Time deviation [s]",
     "hdev": "Hadamard deviation (overlapping)",
+    "pdev": "Parabolic deviation (overlapping)",
     "totdev": "Total deviation",
     "mtot": "Modified total deviation",
     "ttot": "Time total deviation [s]",
@@ -209,6 +210,38 @@ def _hdev(x, m, tau0):
     ms, n = _nan_meansq(d)
     tau = m * tau0
     return np.sqrt(ms / (6 * tau * tau)), n
+
+
+def _pdev(x, m, tau0):
+    """Overlapping parabolic deviation (Vernotte et al., IEEE TUFFC 2016) in O(N) time."""
+    if m == 1:
+        return _oadev(x, 1, tau0)
+    dx = x[m:] - x[:-m]
+    win = m + 1
+    if dx.size < win:
+        return np.nan, 0
+    chunk = max(65536, 4 * win)
+    sum_sq = 0.0
+    count = 0
+    pos = 0
+    while pos + win <= dx.size:
+        end = min(dx.size, pos + chunk)
+        seg = dx[pos:end]
+        u = np.arange(seg.size, dtype=float)
+        s0 = _window_sums(seg, win)
+        s1 = _window_sums(u * seg, win)
+        z = s1 - (np.arange(s0.size, dtype=float) + 0.5 * m) * s0
+        ok = np.isfinite(z)
+        if ok.any():
+            sum_sq += float(np.dot(z[ok], z[ok]))
+            count += int(ok.sum())
+        if end == dx.size:
+            break
+        pos = end - (win - 1)
+    if count == 0:
+        return np.nan, 0
+    denom = 2.0 * (m * (m + 1) * (m + 2) * tau0 / 12.0) ** 2
+    return float(np.sqrt((sum_sq / count) / denom)), count
 
 
 class _RangeQuery:
@@ -465,7 +498,7 @@ def _tierms(x, m, tau0):
 _SAMPLED: Dict[str, Callable[..., tuple]] = {"mtot": _mtot, "htot": _htot, "theo1": _theo1, "theobr": _theobr,
                                              "theoh": _theoh}
 _ESTIMATORS: Dict[str, Callable[..., tuple]] = {"adev": _adev, "oadev": _oadev, "mdev": _mdev, "tdev": _tdev, "hdev": _hdev,
-               "totdev": _totdev, "mtot": _mtot, "theo1": _theo1, "theobr": _theobr, "tierms": _tierms}
+               "pdev": _pdev, "totdev": _totdev, "mtot": _mtot, "theo1": _theo1, "theobr": _theobr, "tierms": _tierms}
 
 _MAX_M = {
     "adev": lambda n: (n - 1) // 2,
@@ -473,6 +506,7 @@ _MAX_M = {
     "mdev": lambda n: (n - 1) // 3,
     "tdev": lambda n: (n - 1) // 3,
     "hdev": lambda n: (n - 1) // 3,
+    "pdev": lambda n: (n - 1) // 2,
     "totdev": lambda n: (n - 1) // 2,
     "mtot": lambda n: (n - 1) // 3,
     "ttot": lambda n: (n - 1) // 3,
@@ -676,9 +710,65 @@ def slopes(result: StabilityResult) -> np.ndarray:
         return np.diff(np.log10(dev)) / np.diff(np.log10(result.taus))
 
 
+def gapped_freq_adev(
+    y: np.ndarray,
+    tau0: float,
+    taus: Union[str, Sequence[int]] = "octave",
+    min_terms: int = 2,
+    ci: Optional[float] = 0.683,
+) -> StabilityResult:
+    """Galleani–Sesia corrected Allan deviation for gapped fractional-frequency data.
+
+    Splits ``y`` (dimensionless fractional frequency, ``NaN`` = gap) into
+    consecutive blocks of ``m`` samples and weights each pair of adjacent
+    non-empty blocks with sample counts ``(m1, m2)`` by
+    ``2 / (m * (1/m1 + 1/m2))`` so white-FM variance stays unbiased across
+    missing data (identical to standard frequency AVAR when there are no gaps).
+    """
+    ya = np.asarray(y, dtype=float)
+    if ya.size < 3:
+        raise ValueError("need at least 3 frequency samples")
+    ms = tau_multipliers(ya.size + 1, taus, max_m=max(1, ya.size // 2))
+    out_m, out_dev, out_n = [], [], []
+    for m_val in ms:
+        m = int(m_val)
+        nb = ya.size // m
+        if nb < 2:
+            continue
+        blk = ya[: nb * m].reshape(nb, m)
+        fin = np.isfinite(blk)
+        cnt = fin.sum(axis=1)
+        with np.errstate(all="ignore"):
+            means = np.where(cnt > 0, np.where(fin, blk, 0.0).sum(axis=1) / np.maximum(cnt, 1), np.nan)
+        ok = (cnt[:-1] > 0) & (cnt[1:] > 0)
+        n_terms = int(ok.sum())
+        if n_terms < min_terms:
+            continue
+        m1 = cnt[:-1][ok].astype(float)
+        m2 = cnt[1:][ok].astype(float)
+        dy = means[1:][ok] - means[:-1][ok]
+        w = 2.0 / (m * (1.0 / m1 + 1.0 / m2))
+        avar = 0.5 * float(np.mean(w * dy * dy))
+        out_m.append(m)
+        out_dev.append(math.sqrt(max(avar, 0.0)))
+        out_n.append(n_terms)
+    m_arr = np.array(out_m, dtype=int)
+    dev_arr = np.array(out_dev, dtype=float)
+    n_arr = np.array(out_n, dtype=float)
+    err_arr = np.where(n_arr > 0, dev_arr / np.sqrt(np.maximum(n_arr, 1.0)), np.nan)
+    res = StabilityResult(kind="adev", tau0=float(tau0), taus=m_arr * float(tau0), dev=dev_arr, err=err_arr, n=n_arr)
+    res.meta["method"] = "galleani-sesia"
+    res.meta["gap_fraction"] = float(1.0 - np.isfinite(ya).mean())
+    if ci and dev_arr.size:
+        edf_arr = np.maximum(n_arr, 1.0)
+        res.lo, res.hi = chi2_interval(dev_arr, edf_arr, ci)
+        res.edf, res.ci = edf_arr, float(ci)
+    return res
+
+
 def identify_noise(result: StabilityResult) -> List[str]:
     """Rough dominant-noise label for each tau interval, from the local slope."""
-    table = NOISE_SLOPES["mdev" if result.kind in ("mdev", "tdev") else "oadev"]
+    table = NOISE_SLOPES["mdev" if result.kind in ("mdev", "tdev", "pdev") else "oadev"]
     labels = []
     for s in slopes(result):
         if result.kind == "tdev":

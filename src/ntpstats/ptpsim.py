@@ -58,10 +58,13 @@ CLASS_LIMITS: Dict[str, Dict[str, float]] = {
     "A": {"max_te": 100e-9, "cte": 50e-9, "dte_l_mtie": 40e-9, "dte_h_pp": 70e-9},
     "B": {"max_te": 70e-9, "cte": 20e-9, "dte_l_mtie": 40e-9, "dte_h_pp": 70e-9},
     "C": {"max_te": 30e-9, "cte": 10e-9, "dte_l_mtie": 10e-9},
+    "D": {"max_te": 5e-9, "cte": 5e-9, "dte_l_mtie": 5e-9},
 }
 #: End-to-end max|TE| of the G.8271.1 network limit (reference point C) for 1.5 µs applications.
 NETWORK_LIMIT = 1.1e-6
 SERVOS = ("pi", "linreg")
+DELAY_MECHANISMS = ("e2e", "p2p")
+NODE_TYPES = ("bc", "tc")
 
 
 # ------------------------------------------------------------------ servos
@@ -236,6 +239,13 @@ class ChainScenario:
     warmup: Optional[float] = None
     seed: Optional[int] = None
     name: str = "chain"
+    #: physical-layer SyncE frequency lock (zeros node freq_offset, drift, freq_spread, rw_fm_adev1)
+    synce: bool = False
+    synce_noise: float = 0.0  # SyncE physical-layer phase noise rms (s)
+    delay_mechanism: str = "e2e"  # "e2e" or "p2p" (IEEE 802.1AS / gPTP)
+    #: per-hop node type ("bc" or "tc"), length ``hops`` (default: all boundary clocks)
+    node_types: Optional[Tuple[str, ...]] = None
+    tc_noise: float = 2e-9  # T-TC residence-time measurement error rms (s)
 
 
 @dataclass
@@ -277,10 +287,12 @@ class ChainResult:
         return out
 
     def as_dict(self) -> Dict[str, Any]:
+        nt = list(self.scenario.node_types) if self.scenario.node_types is not None else ["bc"] * self.scenario.hops
         return {"name": self.scenario.name, "hops": self.scenario.hops, "servo": self.scenario.servo,
                 "warmup": self.warmup, "lock_time": lock_time(self.scenario),
                 "sync_rate": self.scenario.sync_rate,
                 "delay_rate": self.scenario.delay_rate or self.scenario.sync_rate, "duration": self.scenario.duration,
+                "synce": self.scenario.synce, "delay_mechanism": self.scenario.delay_mechanism, "node_types": nt,
                 "asymmetries": self.asymmetries, "nodes": self.nodes, "per_hop": self.hops}
 
 
@@ -312,7 +324,7 @@ def _link_delays(link: Link, n: int, rel: np.ndarray, rng) -> Tuple[np.ndarray, 
 
 
 def _run_slave(master: np.ndarray, t: np.ndarray, osc: np.ndarray, ms: np.ndarray, sm: np.ndarray, asym: float,
-               sc: ChainScenario, rng) -> np.ndarray:
+               sc: ChainScenario, rng, delay_mechanism: str = "e2e") -> np.ndarray:
     n = t.size
     ts = 1.0 / sc.sync_rate
     servo = make_servo(sc.servo, **sc.servo_options)
@@ -332,8 +344,13 @@ def _run_slave(master: np.ndarray, t: np.ndarray, osc: np.ndarray, ms: np.ndarra
             x[k] = x[k - 1] + (osc[k] - osc[k - 1]) + freq * ts
         d21 = ms_eff[k] + x[k] - master[k] + nz[k, 1] - nz[k, 0]  # t2 - t1
         if k % every == 0:
-            d43 = sm_eff[k] - x[k] + master[k] + nz[k, 3] - nz[k, 2]  # t4 - t3
-            mpd.append((d21 + d43) / 2)
+            if delay_mechanism == "p2p":
+                # Pdelay_Req/Resp cancels clock offset locally over short turnaround.
+                d_p2p = (ms_eff[k] + sm_eff[k] + nz[k, 1] - nz[k, 0] + nz[k, 3] - nz[k, 2]) / 2.0
+                mpd.append(float(d_p2p))
+            else:
+                d43 = sm_eff[k] - x[k] + master[k] + nz[k, 3] - nz[k, 2]  # t4 - t3
+                mpd.append((d21 + d43) / 2)
         q = sorted(mpd)
         h = len(q) // 2
         offset = d21 - (q[h] if len(q) % 2 else 0.5 * (q[h - 1] + q[h]))
@@ -350,6 +367,11 @@ def simulate_chain(sc: Optional[ChainScenario] = None, metrics: bool = True) -> 
         raise ValueError("a chain needs at least one boundary clock")
     if sc.servo not in SERVOS:
         raise ValueError(f"unknown servo {sc.servo!r}; choose from {', '.join(SERVOS)}")
+    if sc.delay_mechanism not in DELAY_MECHANISMS:
+        raise ValueError(f"unknown delay_mechanism {sc.delay_mechanism!r}; choose from {', '.join(DELAY_MECHANISMS)}")
+    node_types = tuple(sc.node_types) if sc.node_types is not None else ("bc",) * sc.hops
+    if len(node_types) != sc.hops or any(nt not in NODE_TYPES for nt in node_types):
+        raise ValueError(f"node_types must have length {sc.hops} with entries in {', '.join(NODE_TYPES)}")
     rng = np.random.default_rng(sc.seed)
     ts = 1.0 / sc.sync_rate
     t = np.arange(0.0, sc.duration, ts)
@@ -357,18 +379,55 @@ def simulate_chain(sc: Optional[ChainScenario] = None, metrics: bool = True) -> 
     gm = rng.normal(0.0, sc.gm_noise, n) if sc.gm_noise else np.zeros(n)
     te = [gm]
     asyms = []
-    for _ in range(sc.hops):
-        osc_model = replace(sc.oscillator, freq_offset=sc.oscillator.freq_offset
-                            + (rng.uniform(-sc.freq_spread, sc.freq_spread) if sc.freq_spread else 0.0))
-        osc = osc_model.phase(t, rng)
+    for nt in node_types:
         a = sc.link.asymmetry + (rng.uniform(-sc.asymmetry_spread, sc.asymmetry_spread) if sc.asymmetry_spread else 0)
-        ms, sm = _link_delays(sc.link, n, t, rng)
-        te.append(_run_slave(te[-1], t, osc, ms, sm, a, sc, rng))
+        if nt == "tc":
+            tc_err = rng.normal(0.0, sc.tc_noise, n) if sc.tc_noise else np.zeros(n)
+            te.append(te[-1] + a / 2.0 + tc_err)
+        else:
+            if sc.synce:
+                osc_model = replace(
+                    sc.oscillator,
+                    freq_offset=0.0,
+                    drift=0.0,
+                    rw_fm_adev1=0.0,
+                    white_pm=max(sc.oscillator.white_pm, sc.synce_noise),
+                )
+            else:
+                osc_model = replace(
+                    sc.oscillator,
+                    freq_offset=sc.oscillator.freq_offset
+                    + (rng.uniform(-sc.freq_spread, sc.freq_spread) if sc.freq_spread else 0.0),
+                )
+            osc = osc_model.phase(t, rng)
+            ms, sm = _link_delays(sc.link, n, t, rng)
+            te.append(_run_slave(te[-1], t, osc, ms, sm, a, sc, rng, delay_mechanism=sc.delay_mechanism))
         asyms.append(float(a))
     res = ChainResult(sc, t, te, asyms)
     if metrics:
         _metrics(res)
     return res
+
+
+def ieee8021as_bound(
+    hops: int,
+    sync_interval: float = 0.125,
+    freq_error: float = 100e-6,
+    residence_time: float = 1e-3,
+    timestamp_error: float = 8e-9,
+    asymmetry: float = 0.0,
+    pdelay_error: float = 0.0,
+) -> Dict[str, float]:
+    """Analytical worst-case IEEE 802.1AS / gPTP time-error bound (Bailleul et al., ETFA 2023)."""
+    per_hop = 2.0 * abs(float(timestamp_error)) + abs(float(freq_error)) * abs(float(residence_time)) \
+        + abs(float(asymmetry)) / 2.0 + abs(float(pdelay_error))
+    holdover = abs(float(freq_error)) * abs(float(sync_interval))
+    return {
+        "hops": float(hops),
+        "per_hop_bound": per_hop,
+        "sync_holdover": holdover,
+        "worst_case_te": float(hops) * per_hop + holdover,
+    }
 
 
 def _te_metrics(t: np.ndarray, x: np.ndarray, warmup: float, tau0: float) -> Dict[str, float]:
@@ -410,4 +469,6 @@ def chain_from_dict(d: dict, base_dir: str = ".") -> ChainScenario:
     kw: Dict[str, Any] = {"link": Link(**link)}
     if "oscillator" in d:
         kw["oscillator"] = ClockModel(**d.pop("oscillator"))
+    if "node_types" in d and d["node_types"] is not None:
+        d["node_types"] = tuple(d["node_types"])
     return ChainScenario(**d, **kw)
