@@ -202,7 +202,7 @@ def delay_floor_changes(s: TimeSeries, block: int = 16, thresh: float = 5.0, min
     nb = mins.size
     if nb < 2 * min_blocks:
         return []
-    sig = _mad(np.diff(mins)) / np.sqrt(2)
+    sig = float(_mad(np.diff(mins)) / np.sqrt(2))
     floor = float(np.nanmedian(mins))
     if not np.isfinite(sig) or sig == 0:
         sig = max(1e-9, 1e-3 * abs(floor))

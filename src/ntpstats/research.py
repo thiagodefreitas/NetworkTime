@@ -273,9 +273,10 @@ def parse_circular_t(lines: Sequence[str], name: str = "circular-t", labs: Optio
     for lab, d in sorted(data.items()):
         if not d:
             continue
-        mj = np.array(sorted(d))
+        days = sorted(d)
+        mj = np.array(days)
         u = unc.get(lab, (float("nan"),) * 3)
-        out.append(_series(_mjd_to_unix(mj), [d[k] for k in mj], f"{name} [UTC-UTC({lab})]", "circular-t",
+        out.append(_series(_mjd_to_unix(mj), [d[k] for k in days], f"{name} [UTC-UTC({lab})]", "circular-t",
                            meta={"peer": lab, "lab": lab, "city": city.get(lab, ""),
                                  "quantity": "UTC - UTC(k)", "uA": u[0], "uB": u[1], "u": u[2],
                                  "issues": issues}))
