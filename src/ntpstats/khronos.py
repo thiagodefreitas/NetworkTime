@@ -348,6 +348,10 @@ def khronos_guard(series_list: Sequence[TimeSeries], ntp_servers: int = 4, m: in
 
 
 # ------------------------------------------------------------------ closed-loop guard
+#: RFC 5905's watch interval before the startup frequency measurement (s)
+FSET_WATCH = 900.0
+
+
 def khronos_closed(series_list: Sequence[TimeSeries], ntp_servers: int = 4, m: int = M, w: float = W, k: int = K,
                    h: float = H, max_rate: float = B, every: int = EVERY, seed: Any = 0) -> TimeSeries:
     """Closed-loop NTPv4 guarded by Khronos (RFC 9523 section 5.2).
@@ -382,10 +386,12 @@ def khronos_closed(series_list: Sequence[TimeSeries], ntp_servers: int = 4, m: i
                           meta={"estimator": "khronos-closed", "alarms": []})
 
     rnd = _rng(seed)
-    # Track per-server raw and 8-stage clock-filter histories of residuals (meas - c_at_sample).
+    # Per-server 8-stage clock-filter histories of raw samples (t_sample, measured offset, delay). A
+    # residual is formed at use, against the clock as it is then: one formed at ingest would go stale as
+    # soon as the clock is steered, and steering on it again would apply the same correction twice.
     rings: List[deque] = [deque(maxlen=8) for _ in raw]
     raw_ptrs = [0] * len(raw)
-    last_raw: List[Optional[Tuple[float, float]]] = [None] * len(raw)  # (t_sample, residual)
+    last_raw: List[Optional[Tuple[float, float]]] = [None] * len(raw)  # (t_sample, measured offset)
 
     c = 0.0
     freq = 0.0
@@ -402,28 +408,34 @@ def khronos_closed(series_list: Sequence[TimeSeries], ntp_servers: int = 4, m: i
     kh_res: Optional[float] = None
     kh_t_last: Optional[float] = None
     stepped = False
-    kp, ki = 0.25, 0.01
+    kp, ki = 0.3, 0.015  # retuned once residuals stopped being applied twice (see the ring comment)
+    first_t: Optional[float] = None
+    freq_set = False
 
-    def ingest(te: float, c_now: float) -> None:
+    def ingest(te: float) -> None:
         for j, s in enumerate(raw):
             p = raw_ptrs[j]
             while p < len(s) and s.t[p] <= te + 1e-9:
                 ts = float(s.t[p])
-                r_val = float(s.offset[p]) - (c_now - freq * (te - ts))
                 d_val = float(delays[j][p]) if np.isfinite(delays[j][p]) else 0.0
-                rings[j].append((ts, r_val, d_val))
-                last_raw[j] = (ts, r_val)
+                rings[j].append((ts, float(s.offset[p]), d_val))
+                last_raw[j] = (ts, float(s.offset[p]))
                 p += 1
             raw_ptrs[j] = p
+
+    def resid(meas: float, ts: float, te: float) -> float:
+        """A sample's residual against the clock now, propagated back to its time."""
+        return meas - (c - freq * (te - ts))
 
     def best_filt(j: int, te: float) -> Optional[Tuple[float, float, float]]:
         ring = rings[j]
         if not ring or te - ring[-1][0] > stale:
             return None
         ordered = sorted(ring, key=lambda x: (x[2], -x[0]))
-        ts_b, r_b, d_b = ordered[0]
-        jit = math.sqrt(sum((x[1] - r_b) ** 2 for x in ordered) / max(len(ordered) - 1, 1)) if len(ordered) > 1 else 0.0
-        return r_b, d_b, jit
+        res_o = [resid(x[1], x[0], te) for x in ordered]
+        r_b = res_o[0]
+        jit = math.sqrt(sum((x - r_b) ** 2 for x in res_o) / max(len(res_o) - 1, 1)) if len(res_o) > 1 else 0.0
+        return r_b, ordered[0][2], jit
 
     for idx_e, te_val in enumerate(epochs):
         te = float(te_val)
@@ -431,7 +443,7 @@ def khronos_closed(series_list: Sequence[TimeSeries], ntp_servers: int = 4, m: i
         if idx_e > 0:
             c += freq * dt
         last_t = te
-        ingest(te, c)
+        ingest(te)
 
         # NTPv4 combined residual on the first n_ntp servers.
         cands = []
@@ -458,7 +470,8 @@ def khronos_closed(series_list: Sequence[TimeSeries], ntp_servers: int = 4, m: i
                     pool[nm] = bf[0] if bf is not None else None
                 else:
                     lr = last_raw[j]
-                    pool[nm] = lr[1] if (lr is not None and te - lr[0] <= stale and math.isfinite(lr[1])) else None
+                    pool[nm] = resid(lr[1], lr[0], te) if (lr is not None and te - lr[0] <= stale
+                                                           and math.isfinite(lr[1])) else None
             err = max_rate * (te - t_prev_kh) if t_prev_kh is not None else 0.0
             rnd_res = khronos_round(pool, m=m, w=w, k=k, tk=tk, err=err, seed=rnd)
             if rnd_res.offset is not None:
@@ -467,7 +480,10 @@ def khronos_closed(series_list: Sequence[TimeSeries], ntp_servers: int = 4, m: i
                 tk = rnd_res.offset
                 t_prev_kh = te
                 disagree = ntp_res is not None and abs(ntp_res - kh_res) > h
-                in_attack = bool(abs(kh_res) > h or disagree)
+                # Khronos runs beside a synchronised NTPv4 client (RFC 9523 s5.2): until NTPv4 has set its
+                # frequency, a large Khronos offset is the clock still converging, not an attack, so only a
+                # disagreement between the two counts then.
+                in_attack = bool(disagree or (freq_set and abs(kh_res) > h))
                 if in_attack and not was_attack:
                     alarms.append(te)
                 elif not in_attack:
@@ -488,8 +504,16 @@ def khronos_closed(series_list: Sequence[TimeSeries], ntp_servers: int = 4, m: i
             if not stepped and abs(res) > 0.128:
                 c += res
                 stepped = True
-            elif idx_e == 0:
+            elif first_t is None:  # first update: set the phase (RFC 5905 NSET)
                 c += res
+                first_t = te
+            elif not freq_set and not in_attack and te - first_t >= FSET_WATCH:
+                # RFC 5905 FSET: after the watch interval, measure the frequency directly from the residual
+                # accumulated since the first update, rather than wait for the PI loop to integrate it
+                freq = float(np.clip(freq + res / (te - first_t), -500e-6, 500e-6))
+                freq_safe = freq
+                c += res
+                freq_set = True
             elif in_attack and kh_t_last == te:
                 if not was_attack:
                     freq = freq_safe  # discard any frequency pull caused by NTPv4 before takeover

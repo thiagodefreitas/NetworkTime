@@ -78,11 +78,21 @@ def test_khronos_closed_resists_pool_attack_and_high_drift():
     post = out.meta["alarms"][0] - meas[0].t[0] + 64
     assert B.score(out, truth, post)["max_abs"] < 5e-3
 
+    # Before detection the clock follows the attacker (60 ms) plus its own drift, never beyond: a stale
+    # clock-filter residual steered on repeatedly used to push it past the attack (85 ms at 6.2 h).
+    assert B.score(out, truth, 1800)["max_abs"] < 0.070
+
     sc_drift = replace(PRESETS["falseticker"], seed=3, duration=6 * 3600, clock=ClockModel(freq_offset=100e-6))
     meas_d, truth_d = simulate_multi(sc_drift)
     out_d = api.khronos_closed(meas_d)
     assert not out_d.meta["alarms"]
     assert B.score(out_d, truth_d, 1800)["rms"] < 2e-3
+    # A 100 ppm clock still converging at the first Khronos poll is not an attack (seed 2 used to alarm
+    # at 640 s and hand the clock to Khronos: 60 ms RMS).
+    for seed in (2, 4):
+        m2, t2 = simulate_multi(replace(sc_drift, seed=seed))
+        o2 = api.khronos_closed(m2)
+        assert not o2.meta["alarms"] and B.score(o2, t2, 1800)["rms"] < 2e-3
 
 
 def test_chrony_multi_and_statime_reject_falsetickers():
