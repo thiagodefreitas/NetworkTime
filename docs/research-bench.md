@@ -374,26 +374,39 @@ the bench and for logs of several servers, and an analysis of the interop datase
 - `khronos-guard`: the deployment the RFC describes. NTPv4 selection (`rfc5905`) runs on the first
   four servers, as a client configured with a few servers does; Khronos polls them all and takes
   over while the two disagree by more than `H`, carried between its polls with the frequency its own
-  last polls imply.
+  last polls imply;
+- `khronos-closed`: the same in closed loop: a PI discipline steers a local clock with NTPv4's
+  residual, or Khronos's while it is in control, with RFC 5905's startup (phase first, then a direct
+  frequency measurement after 900 s). Until NTPv4 has set its frequency only a disagreement between
+  the two counts as an attack, since a clock that is still converging is not one.
 
-The `pool-attack` preset has twelve servers; the attacker controls the first three and moves them by
-+60 ms at 6 h. A client with the first four follows the attacker, since three of its four servers
-agree. 24 h, seeds 1–3, error after a 30 min warm-up:
+The `pool-attack` preset has twenty-four servers; the attacker controls the first three and moves
+them by +60 ms at 6 h. A client with the first four follows the attacker, since three of its four
+servers agree; Khronos draws m = 15 of the twenty-four at each poll. 24 h, seeds 1–3, error after a
+30 min warm-up:
 
 | Estimator | RMS | max |
 |---|---:|---:|
 | `rfc5905` on the first four servers | 52.6 ms | 70 ms |
-| `khronos-guard` (NTPv4 on four, Khronos on twelve) | 447 µs | 1.4 ms |
-| `khronos` (twelve) | 54 µs | 326 µs |
-| `rfc5905` (twelve) | 21 µs | 124 µs |
+| `khronos-closed` (NTPv4 on four, Khronos on twenty-four, closed loop) | 4.1 ms | 67 ms |
+| `khronos-guard` (NTPv4 on four, Khronos on twenty-four) | 37 µs | 363 µs |
+| `khronos` (twenty-four) | 53 µs | 333 µs |
+| `rfc5905` (twenty-four) | 15 µs | 87 µs |
 
 Khronos turns a captured client into one within a millisecond or so, with no configuration beyond
-a larger pool. With all twelve servers configured NTPv4's selection is better still: Khronos's
-gain is that it gets the protection from a pool too large to configure, and it trades precision for
-it (one raw sample per server, ten times fewer updates: 297 µs against 92 µs on `internet`). Its
-assumption matters too: on `falseticker`, two of the four servers are wrong and the middle third
-mixes truth and error (14 ms RMS); `khronos-guard` stays with NTPv4 there, since the two never differ
-by more than `H`.
+a larger pool. The open-loop guard compares the two estimates at every NTP update, so it switches as
+soon as they part; the closed loop is steered by the attacked NTPv4 until the next Khronos poll
+detects the attack (up to ten polls), and its clock follows the attacker in the meantime: the
+maximum is the attack itself, the RMS what that interval costs over a day. With all twenty-four
+servers configured NTPv4's selection is better still: Khronos's gain is that it gets the protection
+from a pool too large to configure, and it trades precision for it (one raw sample per server, ten
+times fewer updates: 297 µs against 92 µs on `internet`). Its assumption matters too: on
+`falseticker`, two of the four servers are wrong and the middle third mixes truth and error (14 ms
+RMS); `khronos-guard` stays with NTPv4 there (161 µs), since the two never differ by more than `H`.
+
+One caution when reading these tables: the bench scores the outputs an estimator gives. Where NTPv4
+selection finds no majority (half the servers of `falseticker` are wrong after 12 h) `rfc5905` gives
+no output and is not scored for that time, while a closed loop keeps a clock running and is.
 
 `capture_probability(n, bad, m)` is the chance that one draw is more than two-thirds malicious, the
 only case the trimming cannot bound: 2e-7 per poll for the RFC's example (500 servers, one-seventh
@@ -405,7 +418,7 @@ middle third spans 0.12–2 ms, far inside 2w = 50 ms, so the public servers wou
 first condition with w of about 1 ms; each poll would tolerate five malicious servers of nine.
 
 ```bash
-ntpstats bench pool-attack --estimators rfc5905,khronos,khronos-guard --seeds 1-3
+ntpstats bench pool-attack --estimators rfc5905,khronos,khronos-guard,khronos-closed --seeds 1-3
 ntpstats dataset --khronos
 ```
 

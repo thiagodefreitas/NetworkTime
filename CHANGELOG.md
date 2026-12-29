@@ -14,6 +14,54 @@ uploads to PyPI.
 
 ## [Unreleased]
 
+### Added
+- Uncertainty-bound coverage: `compute_bound` and `evaluate_bounds` (ClockBound, TrueTime, chrony and
+  Graham models), `bench.score_bounds`, `bounds --model/--max-drift`.
+- Closed-loop multi-source disciplines in the bench: `khronos-closed`, `chrony-multi`, `statime`.
+- Attack injection and path physics in the simulator (delay ramps, cyclic asymmetry, correlated and
+  heavy-tailed queueing, kernel time errors; `delay-attack` and `cyclic-asymmetry` presets) and the
+  `cyclic_asymmetry` and `clock_consistency` detectors.
+- `dataset --robustness` (aliases, provider concentration, security coverage, NTS against NTPv4 on the
+  same servers) and `validate --calibrate` (per-server path-asymmetry calibration).
+- Thermal holdover (`fit_temperature`, `holdover --temperature/--temp-swing`, a `hwmon` reader).
+- PDEV with its exact EDF, the Galleani–Sesia gapped Allan variance (`gapped_freq_adev`), KLTS
+  credible intervals for the cornered hat (`hat --ci-method klts`), ITU-T G.8260 Amd. 1 PDV metrics
+  (`network --pdv`).
+- PTP chains v2: G.8273.2 Class D, SyncE assist, the P2P delay mechanism, mixed boundary and
+  transparent clocks (`chain --synce/--delay-mechanism/--tc-hops`), `ieee8021as_bound`.
+- The CLI is a package (`ntpstats.cli`); the web UI has pages for poll advice, sawtooth, Khronos and
+  validation, and controls for the new options. `ui --log-dir` confines the monitor logs the UI writes
+  (required on non-loopback binds).
+
+### Fixed
+- PDEV is the published estimator (Vernotte et al. 2016, as in Stable32 and allantools); the first
+  implementation read up to 19 % low at small averaging factors. White-FM PDEV/OADEV now matches
+  sqrt(6/5).
+- KLTS intervals: the Wishart degrees of freedom are the EDF (they were half of it), and adaptive
+  integration resolves sharp posteriors (the 68 % interval excluded the true value at large EDF;
+  Monte Carlo coverage is now 0.64–0.79 for a nominal 0.683). Intervals are NaN for 3 degrees of
+  freedom or fewer, where the flat-prior posterior is improper; they were described as valid down to 1.
+- `chrony-multi` halved the root distance twice and dropped honest servers as falsetickers.
+- `khronos-closed` applied the same clock-filter residual at several polls and overshot the attack
+  (85 ms for a 60 ms attack); it now forms residuals against the steered clock, starts as RFC 5905
+  does, and does not take a converging clock for an attack. On `pool-attack` (24 h, five seeds) the
+  worst error is 67 ms instead of 90 ms and the RMS 3.2 ms instead of 4.0 ms; a 100 ppm clock no
+  longer raises false alarms.
+- The online Kalman filters (`kalman`, `kalman-dw`) are strictly causal: the noise parameters are
+  refitted on past samples only (they were fitted on the first 180 samples, look-ahead included).
+  They are also 6–25 % more accurate on the 24 h bench (except `kalman` on `congested`, +4 %).
+- PTP chains: a transparent-clock hop added link asymmetry with the opposite sign to a boundary clock;
+  P2P was an algebraic copy of E2E and is now its own Pdelay exchange.
+- `simulate_multi`: white PM is per-exchange measurement noise and no longer leaks into
+  `extra["true_offset"]`, which now equals the truth grid.
+- `compute_bound` keeps NaN where a bound is unknown (zero-width bounds were counted as violations).
+- `dataset --robustness`: each alias group once (not also its subsets); an IP address is its own
+  provider (two addresses with the same last two octets were merged).
+- Web UI: input validation on the new endpoints (chain size checked before allocation, `tc_hops` and
+  `synce` parsing, finite `ci`, `w`, `h`, `m`, bounded `uncertainty`); Khronos skips empty poll epochs,
+  so logs far apart in time no longer take minutes; the Khronos page honours the zoom range.
+- `python -m ntpstats.cli` works again after the CLI became a package.
+
 ## [3.10.0] - 2026-12-08
 
 ### Added
