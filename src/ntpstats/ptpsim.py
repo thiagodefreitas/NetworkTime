@@ -324,13 +324,24 @@ def _link_delays(link: Link, n: int, rel: np.ndarray, rng) -> Tuple[np.ndarray, 
 
 
 def _run_slave(master: np.ndarray, t: np.ndarray, osc: np.ndarray, ms: np.ndarray, sm: np.ndarray, asym: float,
-               sc: ChainScenario, rng, delay_mechanism: str = "e2e") -> np.ndarray:
+               sc: ChainScenario, rng, delay_mechanism: str = "e2e",
+               pdelay: Optional[Tuple[np.ndarray, np.ndarray]] = None) -> np.ndarray:
+    """One servo-driven node. With ``delay_mechanism="p2p"`` the path delay comes from a separate
+    Pdelay_Req/Pdelay_Resp exchange over the same link: its own path delays (``pdelay``, independent
+    draws of the link's PDV) and its own four time stamps. Against a peer that is also the master, as
+    in a chain of boundary clocks, P2P and E2E then have the same accuracy statistically; what P2P
+    changes in real networks, per-link delay correction in transparent clocks, is not modelled.
+    """
     n = t.size
     ts = 1.0 / sc.sync_rate
     servo = make_servo(sc.servo, **sc.servo_options)
     servo.reset(ts)
     noise = sc.link.timestamp_noise
     nz = rng.normal(0.0, noise, (n, 4)) if noise else np.zeros((n, 4))
+    if delay_mechanism == "p2p":
+        nzp = rng.normal(0.0, noise, (n, 4)) if noise else np.zeros((n, 4))
+        p_ms, p_sm = pdelay if pdelay is not None else (ms, sm)
+        p_ms_eff, p_sm_eff = p_ms + asym / 2, p_sm - asym / 2
     dr = sc.delay_rate if sc.delay_rate is not None else sc.sync_rate
     every = max(1, int(round(sc.sync_rate / dr))) if dr > 0 else n + 1
     mpd: Deque[float] = deque(maxlen=max(1, sc.delay_filter))
@@ -345,8 +356,9 @@ def _run_slave(master: np.ndarray, t: np.ndarray, osc: np.ndarray, ms: np.ndarra
         d21 = ms_eff[k] + x[k] - master[k] + nz[k, 1] - nz[k, 0]  # t2 - t1
         if k % every == 0:
             if delay_mechanism == "p2p":
-                # Pdelay_Req/Resp cancels clock offset locally over short turnaround.
-                d_p2p = (ms_eff[k] + sm_eff[k] + nz[k, 1] - nz[k, 0] + nz[k, 3] - nz[k, 2]) / 2.0
+                # Pdelay_Req/Resp: the clock offset cancels over the short turnaround; the exchange has its
+                # own path delays and time stamps (t1..t4 of the pdelay messages).
+                d_p2p = (p_ms_eff[k] + p_sm_eff[k] + nzp[k, 1] - nzp[k, 0] + nzp[k, 3] - nzp[k, 2]) / 2.0
                 mpd.append(float(d_p2p))
             else:
                 d43 = sm_eff[k] - x[k] + master[k] + nz[k, 3] - nz[k, 2]  # t4 - t3
@@ -383,7 +395,8 @@ def simulate_chain(sc: Optional[ChainScenario] = None, metrics: bool = True) -> 
         a = sc.link.asymmetry + (rng.uniform(-sc.asymmetry_spread, sc.asymmetry_spread) if sc.asymmetry_spread else 0)
         if nt == "tc":
             tc_err = rng.normal(0.0, sc.tc_noise, n) if sc.tc_noise else np.zeros(n)
-            te.append(te[-1] + a / 2.0 + tc_err)
+            # same sign as a boundary clock: a servo locks to master - a/2 (offset = x - master + a/2)
+            te.append(te[-1] - a / 2.0 + tc_err)
         else:
             if sc.synce:
                 osc_model = replace(
@@ -401,7 +414,9 @@ def simulate_chain(sc: Optional[ChainScenario] = None, metrics: bool = True) -> 
                 )
             osc = osc_model.phase(t, rng)
             ms, sm = _link_delays(sc.link, n, t, rng)
-            te.append(_run_slave(te[-1], t, osc, ms, sm, a, sc, rng, delay_mechanism=sc.delay_mechanism))
+            pdelay = _link_delays(sc.link, n, t, rng) if sc.delay_mechanism == "p2p" else None
+            te.append(_run_slave(te[-1], t, osc, ms, sm, a, sc, rng, delay_mechanism=sc.delay_mechanism,
+                                 pdelay=pdelay))
         asyms.append(float(a))
     res = ChainResult(sc, t, te, asyms)
     if metrics:

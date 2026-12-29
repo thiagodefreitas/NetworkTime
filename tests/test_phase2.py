@@ -235,3 +235,31 @@ def test_simulate_multi_white_pm_is_measurement_noise_only():
     for m in meas:
         np.testing.assert_allclose(m.extra["true_offset"], np.interp(m.t, truth.t, truth.offset), atol=1e-12)
         assert np.std(m.offset - m.extra["true_offset"]) > 5e-4  # the white PM is in the measurement
+
+
+def test_compute_bound_keeps_unknown_bounds_out_of_validation():
+    from ntpstats import bounds as B
+    from ntpstats.series import TimeSeries
+
+    t = np.arange(100.0) * 16
+    dl = np.full(100, 4e-3)
+    dl[10:20] = np.nan  # no delay: no bound (not a zero-width one)
+    s = TimeSeries(t, np.full(100, 1e-3), extra={"delay": dl})
+    b = B.compute_bound(s, "clockbound")
+    assert np.isnan(b.extra["bound"][10:20]).all() and np.isfinite(b.extra["bound"][:10]).all()
+    v = B.validate(b, TimeSeries(t, np.full(100, 1e-3)))
+    assert v["compared"] == 90 and v["violations"] == 0
+
+
+def test_robustness_reports_each_alias_group_once_and_ip_literals_as_themselves():
+    import json
+
+    from ntpstats import research as R
+
+    recs = [{"schema": 1, "test": "ntp4", "run": "r1", "server": s, "ok": True, "refid": "X1", "stratum": 2,
+             "offset": 0.001, "root_dispersion": 0.002} for s in ("a.ex.org", "b.ex.org", "c.ex.org")]
+    al = R.interop_robustness([json.dumps(r) for r in recs])["aliases"]
+    assert [a["servers"] for a in al] == [["a.ex.org", "b.ex.org", "c.ex.org"]]
+    assert R._provider_domain("203.0.113.5") != R._provider_domain("198.51.113.5")
+    assert R._provider_domain("192.0.2.10") == "192.0.2.10" and R._provider_domain("[2001:db8::1]") == "2001:db8::1"
+    assert R._provider_domain("time.example.co.uk") == "example.co.uk"

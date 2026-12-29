@@ -211,3 +211,24 @@ def test_ptp_chains_v2_class_d_synce_tc_p2p_and_8021as_bound():
     rc = main(["chain", "--hops", "4", "--duration", "600", "--sync-rate", "4",
                "--synce", "--delay-mechanism", "p2p", "--tc-hops", "2", "--class", "D"])
     assert rc in (0, 3)
+
+
+def test_ptp_tc_hop_adds_asymmetry_like_a_bc_and_p2p_is_its_own_exchange():
+    from dataclasses import replace
+
+    sc = P.ChainScenario(hops=2, seed=3, duration=600.0)
+    sc = replace(sc, link=replace(sc.link, asymmetry=200e-9), asymmetry_spread=0.0, tc_noise=0.0)
+    end = {}
+    for nt in (("bc", "bc"), ("bc", "tc")):
+        r = P.simulate_chain(replace(sc, node_types=nt), metrics=False)
+        k = r.t > 300
+        end[nt] = float(np.mean(r.te[-1][k]))
+    # each hop adds -a/2 = -100 ns, whether it is a boundary or a (noiseless) transparent clock
+    assert end[("bc", "bc")] == pytest.approx(-200e-9, abs=5e-9)
+    assert end[("bc", "tc")] == pytest.approx(-200e-9, abs=5e-9)
+
+    a = P.simulate_chain(replace(sc, delay_mechanism="e2e"), metrics=False)
+    b = P.simulate_chain(replace(sc, delay_mechanism="p2p"), metrics=False)
+    assert max(float(np.max(np.abs(x - y))) for x, y in zip(a.te, b.te)) > 1e-9  # not an algebraic copy of E2E
+    k = a.t > 300
+    assert float(np.mean(b.te[-1][k])) == pytest.approx(float(np.mean(a.te[-1][k])), abs=10e-9)

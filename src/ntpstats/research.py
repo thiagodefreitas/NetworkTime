@@ -570,6 +570,12 @@ _MULTI_PART_TLDS = {"co.uk", "ac.uk", "gov.uk", "org.uk", "com.au", "net.au", "g
 
 def _provider_domain(host: str) -> str:
     h = host.strip().lower().rstrip(".")
+    try:  # an address literal is its own provider: "the last two labels" of 192.0.2.10 would be "2.10"
+        import ipaddress
+
+        return str(ipaddress.ip_address(h.strip("[]")))
+    except ValueError:
+        pass
     parts = [p for p in h.split(".") if p]
     if len(parts) <= 2:
         return h
@@ -646,13 +652,26 @@ def interop_robustness(lines: Sequence[str], tests: Optional[Sequence[str]] = No
         for srv, off, rdisp in items:
             by_srv.setdefault(srv, (off, rdisp))
         names = sorted(by_srv)
+        # Connected components of the "agrees with" relation, so each group is reported once (not also
+        # each of its subsets).
+        parent = {nm: nm for nm in names}
+
+        def root(nm: str, parent: Dict[str, str] = parent) -> str:
+            while parent[nm] != nm:
+                parent[nm] = parent[parent[nm]]
+                nm = parent[nm]
+            return nm
+
         for i in range(len(names)):
-            cluster = [names[i]]
             oi, ri = by_srv[names[i]]
             for j in range(i + 1, len(names)):
                 oj, rj = by_srv[names[j]]
                 if abs(oi - oj) <= 1e-3 and abs(ri - rj) <= 5e-4:
-                    cluster.append(names[j])
+                    parent[root(names[j])] = root(names[i])
+        groups: Dict[str, List[str]] = {}
+        for nm in names:
+            groups.setdefault(root(nm), []).append(nm)
+        for cluster in groups.values():
             if len(cluster) > 1:
                 key = ("refid", tuple(cluster))
                 if key not in aliases_seen:

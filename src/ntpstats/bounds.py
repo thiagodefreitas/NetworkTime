@@ -203,7 +203,7 @@ def compute_bound(
         centre,
         name=f"{s.name} ({model} bound)",
         source_format="bounds",
-        extra={"bound": np.nan_to_num(half)},
+        extra={"bound": half},  # NaN where a term is unknown: validate() skips it (0 would be a false violation)
         meta={"bound_model": model},
     )
 
