@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import mimetypes
 import os
 import re
@@ -158,6 +159,23 @@ def _q(params, key, default=None, cast=str):
     if v in (None, ""):
         return default
     return cast(v)
+
+
+def _num(name: str, v, lo: Optional[float] = None, hi: Optional[float] = None, strict_lo: bool = False):
+    """A finite number within [lo, hi] (``(lo, hi]`` with ``strict_lo``), else ValueError (a 400)."""
+    x = float(v)
+    if not math.isfinite(x) or (lo is not None and (x <= lo if strict_lo else x < lo)) or \
+            (hi is not None and x > hi):
+        span = f"{'(' if strict_lo else '['}{lo if lo is not None else '-inf'}, {hi if hi is not None else 'inf'}]"
+        raise ValueError(f"{name} must be a finite number in {span}, got {v!r}")
+    return x
+
+
+def _flag(v) -> bool:
+    """A JSON or query boolean: true, 1, "1", "true", "yes", "on" (``bool("false")`` would be True)."""
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return bool(v)
 
 
 def _prepare(sid: str, params) -> TimeSeries:
@@ -341,7 +359,7 @@ def api_holdover(sid, params):
     temp_series = STORE.get(temp_id) if temp_id else None
     temp_swing = _q(params, "temp_swing", None, float)
     r = holdover_series(s, horizon, source=_q(params, "source", "offset"), model=_q(params, "model", "frequency"),
-                        limits=limits, uncertainty=_q(params, "uncertainty", 20, int), points=50,
+                        limits=limits, uncertainty=int(_num("uncertainty", _q(params, "uncertainty", 20, int), 0, 200)), points=50,
                         temperature=temp_series, temp_swing=temp_swing)
     d = r.as_dict()
     d.update({"id": sid, "name": s.name})
@@ -358,8 +376,10 @@ def api_poll(sid, params):
     model = _q(params, "model", "frequency")
     if model not in ("frequency", "drift"):
         raise ValueError(f"unknown poll model {model!r} (choose 'frequency' or 'drift')")
-    ci = _q(params, "ci", 0.95, float)
-    uncertainty = _q(params, "uncertainty", 0, int)
+    ci = _num("ci", _q(params, "ci", 0.95, float), 0.0, 1.0, strict_lo=True)
+    if ci >= 1.0:
+        raise ValueError("ci must be below 1")
+    uncertainty = int(_num("uncertainty", _q(params, "uncertainty", 0, int), 0, 200))  # cost grows with it
     r = poll_advice(s, target=target, ci=ci, model=model, uncertainty=uncertainty)
     d = r.as_dict()
     d.update({"id": sid, "name": s.name})
@@ -430,11 +450,11 @@ def api_khronos(params):
     ids = [i for i in (_q(params, "ids", "") or "").split(",") if i]
     if len(ids) < 3:
         raise ValueError("Khronos requires three or more peer datasets")
-    series_list = [STORE.get(i) for i in ids]
+    series_list = [_prepare(i, params) for i in ids]  # the zoom range and outlier settings apply, as elsewhere
     m_raw = _q(params, "m", None, int)
-    m = m_raw if m_raw else min(12, len(series_list))
-    w = _q(params, "w", 0.025, float)
-    h = _q(params, "h", 0.03, float)
+    m = int(_num("m", m_raw, 1)) if m_raw is not None else min(12, len(series_list))
+    w = _num("w", _q(params, "w", 0.025, float), 0.0, strict_lo=True)
+    h = _num("h", _q(params, "h", 0.03, float), 0.0, strict_lo=True)
     k_res = khronos_combine(series_list, m=m, w=w, h=h)
     g_res = khronos_guard(series_list, m=m, w=w, h=h)
     r_res = rfc5905_combine(series_list)
@@ -618,17 +638,21 @@ def api_chain(body):
     from ..simulate import PathModel
 
     hops = int(body.get("hops", 10))
+    if not 1 <= hops <= 64:  # before anything is sized by it
+        raise ValueError("chain too large for the UI: hops must be 1..64")
     delay_mechanism = str(body.get("delay_mechanism", "e2e"))
     if delay_mechanism not in ("e2e", "p2p"):
         raise ValueError(f"unknown delay mechanism {delay_mechanism!r}")
-    synce = bool(body.get("synce", False))
+    synce = _flag(body.get("synce", False))
     tc_raw = body.get("tc_hops")
     node_types: Optional[tuple] = None
     if tc_raw:
         if isinstance(tc_raw, str):
             tokens = [tok.strip() for tok in tc_raw.split(",") if tok.strip()]
-        else:
+        elif isinstance(tc_raw, (list, tuple)):
             tokens = [str(tok).strip() for tok in tc_raw if str(tok).strip()]
+        else:
+            raise ValueError("tc_hops must be a comma list or an array of hop numbers")
         if tokens:
             nt = ["bc"] * hops
             for tok in tokens:

@@ -920,7 +920,7 @@ async function renderKhronos(fresh) {
     $("#kh-note").textContent = `Tick ${3 - ids.length} more dataset${ids.length === 2 ? "" : "s"} in the list: Khronos needs three or more peer series.`;
     return;
   }
-  const r = await tryApi(`/api/khronos?${new URLSearchParams({ ids: ids.join(","), w: $("#kh-w").value, h: $("#kh-h").value })}`);
+  const r = await tryApi(`/api/khronos?${params({ ids: ids.join(","), w: $("#kh-w").value, h: $("#kh-h").value })}`);
   if (!fresh()) return;
   if (r.__error) {
     dropChart("khronos"); $("#chart-khronos").innerHTML = "";

@@ -161,6 +161,25 @@ def _peer(s: TimeSeries, i: int) -> str:
     return str(s.meta.get("peer") or s.name or f"server{i}")
 
 
+def _skip_gap(raw: Sequence[TimeSeries], te: float, stale: float, t0: float, poll: float) -> float:
+    """``te`` if some server has a sample within ``stale`` before it, else the first later poll epoch
+    at or after the next sample of any server (``inf`` when there is none).
+
+    Epochs with no sample yield no Khronos offset; skipping them keeps the cost proportional to the
+    samples, not to the time span (logs far apart in time would otherwise loop over every empty poll).
+    """
+    nxt = math.inf
+    for s in raw:
+        j = int(np.searchsorted(s.t, te, side="right"))
+        if j > 0 and te - s.t[j - 1] <= stale:
+            return te
+        if j < len(s):
+            nxt = min(nxt, float(s.t[j]))
+    if not math.isfinite(nxt):
+        return math.inf
+    return t0 + poll * math.ceil((nxt - t0) / poll)
+
+
 def khronos_combine(series_list: Sequence[TimeSeries], m: int = M, w: float = W, k: int = K, h: float = H,
                     max_rate: float = B, every: int = EVERY, interval: Optional[float] = None,
                     seed: Any = 0) -> TimeSeries:
@@ -199,6 +218,10 @@ def khronos_combine(series_list: Sequence[TimeSeries], m: int = M, w: float = W,
     attacked = False
     te = t0 + poll
     while te <= t1 + 1e-9:
+        nxt = _skip_gap(raw, te, stale, t0, poll)
+        if nxt != te:
+            te = nxt
+            continue
         pool: Dict[str, Optional[float]] = {}
         if attacked:
             if filt is None:
@@ -263,6 +286,10 @@ def khronos_guard(series_list: Sequence[TimeSeries], ntp_servers: int = 4, m: in
     attacked = False
     te = t0 + poll
     while te <= t1 + 1e-9:
+        nxt = _skip_gap(raw, te, stale, t0, poll)
+        if nxt != te:
+            te = nxt
+            continue
         pool: Dict[str, Optional[float]] = {}
         if attacked:
             if filt is None:

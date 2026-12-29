@@ -167,3 +167,50 @@ def test_static_html_matches_app_js_pages():
     for required in ("analyze/poll", "analyze/sawtooth", "compare/khronos", "comply/validate"):
         assert required in html_pages
     assert '"pdev"' not in js or "pdev:" in js
+
+
+# ---------------------------------------------------------------- input validation (review fixes)
+def test_web_rejects_bad_numbers_and_unbounded_work(clean_store):
+    import time
+
+    sid = call("POST", "/api/simulate", {"preset": "internet", "duration": 3 * 3600, "seed": 1})[1][0]["id"]
+    for q in ("ci=nan", "ci=1", "ci=0", "uncertainty=100000", "uncertainty=-1"):
+        st, err = call("GET", f"/api/poll/{sid}?{q}")
+        assert st == 400, q
+    t0 = time.perf_counter()
+    st, err = call("POST", "/api/chain", {"hops": 50_000_000, "tc_hops": "1", "duration": 1})
+    assert st == 400 and "hops" in err["error"] and time.perf_counter() - t0 < 1.0
+    st, err = call("POST", "/api/chain", {"hops": 5, "tc_hops": 5, "duration": 60})
+    assert st == 400 and "tc_hops" in err["error"]
+    st, ch = call("POST", "/api/chain", {"hops": 2, "duration": 60, "sync_rate": 4, "synce": "false"})
+    assert st == 200 and ch["synce"] is False
+
+    sims = [call("POST", "/api/simulate", {"preset": "internet", "duration": 3 * 3600, "seed": k})[1][0]["id"]
+            for k in (1, 2, 3)]
+    ids = ",".join(sims)
+    for q in ("w=nan", "w=0", "h=-1", "m=-3", "m=0"):
+        st, err = call("GET", f"/api/khronos?ids={ids}&{q}")
+        assert st == 400, q
+
+
+def test_khronos_cost_follows_samples_not_time_span():
+    import time
+
+    from ntpstats.khronos import khronos_combine, khronos_guard
+
+    t = 64.0 * np.arange(10)
+    srcs = [TimeSeries(t, np.zeros(10), meta={"peer": "a"}), TimeSeries(t + 0.3, np.zeros(10), meta={"peer": "b"}),
+            TimeSeries(t + 1.7e8, np.zeros(10), meta={"peer": "c"})]  # 5 years apart: millions of empty polls
+    t0 = time.perf_counter()
+    khronos_combine(srcs)
+    khronos_guard(srcs)
+    assert time.perf_counter() - t0 < 2.0
+
+
+def test_python_m_ntpstats_cli_runs():
+    import subprocess
+    import sys
+
+    out = subprocess.run([sys.executable, "-m", "ntpstats.cli", "--version"], capture_output=True, text=True,
+                         check=True).stdout
+    assert out.startswith("ntpstats ")
