@@ -68,10 +68,11 @@ def test_new_estimators_are_registered():
     assert "kalman-combine" in av and av["kalman-combine"].multi
 
 
-@pytest.mark.parametrize("name", ["regression", "feedforward", "kalman-dw"])
-def test_online_estimators_are_prefix_causal(name):
+@pytest.mark.parametrize("cut", [5, 20, 100, 179, 180, 220])
+@pytest.mark.parametrize("name", ["regression", "feedforward", "kalman-dw", "kalman"])
+def test_online_estimators_are_prefix_causal(name, cut):
+    # every prefix length, not only the one where the Kalman noise fit happened to end (180)
     meas, _ = _linear_clock(n=250, seed=1)
-    cut = 180
     full = E.run(name, meas)
     prefix = E.run(name, TimeSeries(meas.t[:cut], meas.offset[:cut], extra={"delay": meas.extra["delay"][:cut]}))
     np.testing.assert_allclose(full.offset[:cut], prefix.offset, rtol=1e-10, atol=1e-12)

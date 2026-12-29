@@ -46,6 +46,12 @@ class KalmanResult:
     smoothed: bool
 
 
+#: the online filter's last noise refit is on this many samples (then the parameters stay fixed)
+CAUSAL_FIT = 180
+#: (r, q_phase, q_freq) before the first refit: loose process noise, so the filter follows the data
+_WARMUP_NOISE = (1e-12, 1e-6, 1e-12)
+
+
 def fit_noise(series: TimeSeries):
     """Rough (r, q_phase, q_freq) from the series' OADEV.
 
@@ -61,8 +67,8 @@ def fit_noise(series: TimeSeries):
     avar = res.dev[ok] ** 2
     if tau.size >= 2:
         A = np.column_stack([3 / tau ** 2, 1 / tau, tau / 3])
-        # Relative least squares. Weighting by the EDF of each point was tried and is no better: worse on
-        # the internet and congested presets, better on lan (the first OADEV points dominate either way).
+        # Relative least squares. Weighting each point by its EDF was tried: the online filter got 28-45 %
+        # worse on the internet preset, 4-18 % better on lan, unchanged on congested and route-change.
         w = 1 / avar
         coef = _nnls(A * w[:, None], avar * w)
         r, qp, qf = (max(float(c), 0.0) for c in coef)
@@ -107,9 +113,10 @@ def kalman(
 ) -> KalmanResult:
     """Run the two-state Kalman filter over ``series``.
 
-    Parameters default to :func:`fit_noise` estimates (fitted on an initial
-    prefix when ``smooth=False`` so the online filter stays causal, or on the
-    full series when ``smooth=True``). ``gate`` rejects isolated measurements
+    Parameters default to :func:`fit_noise` estimates: with ``smooth=False``
+    refitted on the samples seen so far every 8 samples up to 180, so the
+    online filter is strictly causal (its output at sample k depends on
+    samples 0..k only); with ``smooth=True`` fitted on the full series. ``gate`` rejects isolated measurements
     whose normalised innovation exceeds ``gate`` sigmas (popcorn spikes from
     queueing delay); after three consecutive rejections the filter re-locks
     to the new level so a step or route change cannot lock it out. ``None``
@@ -127,14 +134,29 @@ def kalman(
     n = len(s)
     if n < 3:
         raise ValueError("need at least 3 samples")
-    if r is None or q_phase is None or q_freq is None:
-        s_fit = s if smooth else s.select(np.arange(min(n, 180)))
-        fr, fqp, fqf = fit_noise(s_fit)
-        r = fr if r is None else r
-        q_phase = fqp if q_phase is None else q_phase
-        q_freq = fqf if q_freq is None else q_freq
-
     t, z = s.t, s.offset
+    # Noise parameters per sample. Offline (smooth=True): one fit on the whole series. Online: refits on
+    # the samples already seen only, every 8 samples up to 180, so the output at k depends on z[0..k]
+    # alone (strictly causal; before k = 8 loose defaults make it follow the data).
+    if r is None or q_phase is None or q_freq is None:
+        if smooth:
+            fits = [(0, fit_noise(s))]
+        else:
+            fits = [(0, _WARMUP_NOISE)]
+            for b in (*range(8, CAUSAL_FIT + 1, 8), CAUSAL_FIT):
+                if b < n:
+                    fits.append((b, fit_noise(s.select(np.arange(b)))))
+        given = (r, q_phase, q_freq)
+        par = np.empty((n, 3))
+        for i, (b, f) in enumerate(fits):
+            end = fits[i + 1][0] if i + 1 < len(fits) else n
+            par[b:end] = [g if g is not None else v for g, v in zip(given, f)]
+        r_k, qp_k, qf_k = par[:, 0], par[:, 1], par[:, 2]
+        r = float(r_k[-1])
+    else:
+        r_k, qp_k, qf_k = np.full(n, float(r)), np.full(n, float(q_phase)), np.full(n, float(q_freq))
+        r = float(r)
+    q_phase, q_freq = float(qp_k[-1]), float(qf_k[-1])
     xf = np.zeros((n, 2))
     Pf = np.zeros((n, 2, 2))
     xp_all = np.zeros((n, 2))
@@ -142,12 +164,15 @@ def kalman(
     Fs = np.zeros((n, 2, 2))
     innov = np.full(n, np.nan)
 
-    init_n = n if smooth else min(n, 32)
-    slope = (z[min(n - 1, 10)] - z[0]) / max(t[min(n - 1, 10)] - t[0], 1e-9)
-    x = np.array([z[0], slope])
-    P = np.diag([r * 10, (np.std(np.diff(z[:init_n])) / max(np.median(np.diff(t[:init_n])), 1e-9)) ** 2 + 1e-18])
+    if smooth:  # offline: the initial state may use the whole series
+        slope = (z[min(n - 1, 10)] - z[0]) / max(t[min(n - 1, 10)] - t[0], 1e-9)
+        x = np.array([z[0], slope])
+        P = np.diag([r * 10, (np.std(np.diff(z)) / max(np.median(np.diff(t)), 1e-9)) ** 2 + 1e-18])
+    else:  # online: start at the first measurement, frequency unknown (up to ~500 ppm)
+        x = np.array([z[0], 0.0])
+        P = np.diag([max(r_k[0] * 10, 1e-12), (500e-6) ** 2])
     H = np.array([1.0, 0.0])
-    rk = np.full(n, float(r))
+    rk = r_k.copy()
     if delay_weighting and "delay" in s.extra and np.isfinite(s.extra["delay"]).any():
         if smooth:
             q = s.extra["delay"] - np.nanmin(s.extra["delay"])
@@ -161,7 +186,7 @@ def kalman(
         if k > 0:
             dt = t[k] - t[k - 1]
             F = np.array([[1.0, dt], [0.0, 1.0]])
-            Q = q_phase * np.array([[dt, 0.0], [0.0, 0.0]]) + q_freq * np.array(
+            Q = qp_k[k] * np.array([[dt, 0.0], [0.0, 0.0]]) + qf_k[k] * np.array(
                 [[dt ** 3 / 3, dt ** 2 / 2], [dt ** 2 / 2, dt]]
             )
             x = F @ x
