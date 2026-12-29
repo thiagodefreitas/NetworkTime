@@ -222,3 +222,16 @@ def test_calibrate_asymmetry_with_and_without_reference(tmp_path, capsys):
     assert rc == 0
     doc = json.loads(capsys.readouterr().out)
     assert "calibration" in doc and len(doc["calibration"]) == 3
+
+
+def test_simulate_multi_white_pm_is_measurement_noise_only():
+    from dataclasses import replace
+
+    from ntpstats.simulate import PRESETS, simulate_multi
+
+    sc = PRESETS["falseticker"]
+    sc = replace(sc, seed=1, duration=3 * 3600, clock=replace(sc.clock, white_pm=1e-3))
+    meas, truth = simulate_multi(sc)
+    for m in meas:
+        np.testing.assert_allclose(m.extra["true_offset"], np.interp(m.t, truth.t, truth.offset), atol=1e-12)
+        assert np.std(m.offset - m.extra["true_offset"]) > 5e-4  # the white PM is in the measurement

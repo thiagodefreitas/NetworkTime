@@ -809,12 +809,13 @@ def chrony_multi_discipline(
             if te - t_ref > 4 * 3600.0:
                 continue
             proj = aj + bj * (te - t_ref)
-            lam = dmin_j / 2.0 + 3.0 * min(sb0, 0.1) + 1e-3
+            # dmin_j is already a root distance (delay/2 + dispersion): do not halve it again
+            lam = dmin_j + 3.0 * min(sb0, 0.1) + 1e-3
             cands.append((proj, lam, (bj, sb0, skew_j, dmin_j)))
         if cands:
             chimers = _intersect(cands, 1)
             if chimers:
-                ws = np.array([1.0 / max(ch[2][1] ** 2 + (ch[2][3] / 2.0) ** 2, 1e-18) for ch in chimers])
+                ws = np.array([1.0 / max(ch[2][1] ** 2 + ch[2][3] ** 2, 1e-18) for ch in chimers])
                 wsum = float(ws.sum())
                 a = float(np.sum(ws * np.array([ch[0] for ch in chimers])) / wsum)
                 b = float(np.sum(ws * np.array([ch[2][0] for ch in chimers])) / wsum)

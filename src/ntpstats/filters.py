@@ -61,10 +61,9 @@ def fit_noise(series: TimeSeries):
     avar = res.dev[ok] ** 2
     if tau.size >= 2:
         A = np.column_stack([3 / tau ** 2, 1 / tau, tau / 3])
-        if res.edf is not None:
-            w = np.sqrt(np.maximum(res.edf[ok], 1.0) / 2.0) / avar
-        else:
-            w = 1 / avar  # relative least squares
+        # Relative least squares. Weighting by the EDF of each point was tried and is no better: worse on
+        # the internet and congested presets, better on lan (the first OADEV points dominate either way).
+        w = 1 / avar
         coef = _nnls(A * w[:, None], avar * w)
         r, qp, qf = (max(float(c), 0.0) for c in coef)
     else:  # constant or degenerate data: fall back to tiny, positive defaults

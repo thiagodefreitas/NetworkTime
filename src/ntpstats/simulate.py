@@ -416,9 +416,12 @@ def simulate_multi(sc: Scenario, name: str = "simulated"):
     for i, spec in enumerate(servers):
         t = np.arange(0.0, sc.duration, sc.poll) + 1.7e9 + (spec.stagger or i * min(1.0, sc.poll / (2 * len(servers))))
         theta = np.interp(t, grid, theta_grid)
-        if sc.clock.white_pm:
-            theta = theta - rng.normal(0.0, sc.clock.white_pm, t.size)
+        # White PM is independent per server here, so it is time-stamping noise of each exchange: it goes
+        # into the measured offset only, and extra["true_offset"] stays equal to ``truth`` at those times.
+        wpm = rng.normal(0.0, sc.clock.white_pm, t.size) if sc.clock.white_pm else None
         m_i = _measure(t, t - grid[0], theta, spec, sc.loss, rng, f"{name} [{spec.name}]", **_protocol_options(sc))
+        if wpm is not None:
+            m_i.offset = m_i.offset + wpm[np.isin(t, m_i.t)]
         k_err_i = sc.clock.kernel_error(t - grid[0])
         if np.any(k_err_i):
             keep_mask = np.isin(t, m_i.t)

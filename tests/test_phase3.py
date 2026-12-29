@@ -76,14 +76,23 @@ def test_pdev_matches_direct_filter_and_slopes():
     rng = np.random.default_rng(7)
     x = rng.normal(0.0, 1e-6, 400)
     tau0 = 1.0
-    for m in (1, 2, 4, 8, 16):
+    def vernotte(x, m, tau0):  # the published sum, term by term (Vernotte et al. 2016; Stable32, allantools)
+        n_terms = len(x) - 2 * m + 1
+        acc = 0.0
+        for i in range(n_terms):
+            s = sum(((m - 1) / 2 - k) * (x[i + k] - x[i + k + m]) for k in range(m))
+            acc += s * s
+        return float(np.sqrt(72.0 * acc / (n_terms * m ** 4 * (m * tau0) ** 2))), n_terms
+
+    for m in (2, 3, 4, 8, 16):
         c, _ = edf._estimator_filter("pdev", m)
-        assert abs(c.sum()) < 1e-12
+        assert abs(c.sum()) < 1e-12 and c.size == 2 * m
         z = np.convolve(x, c[::-1], mode="valid")
-        denom = 2.0 * (m * (m + 1) * (m + 2) * tau0 / 12.0) ** 2
-        direct = float(np.sqrt(np.mean(z * z) / denom))
-        got = st.compute(x, tau0, "pdev", [m], ci=None).dev[0]
-        assert got == pytest.approx(direct, rel=1e-11)
+        want, n_terms = vernotte(x, m, tau0)
+        assert float(np.sqrt(72.0 * np.mean(z * z) / (m ** 4 * (m * tau0) ** 2))) == pytest.approx(want, rel=1e-11)
+        r = st.compute(x, tau0, "pdev", [m], ci=None)
+        assert r.dev[0] == pytest.approx(want, rel=1e-11)
+        assert r.n[0] == n_terms
 
     # m=1 equals OADEV identically.
     r_p = st.compute(x, tau0, "pdev", [1], ci=None)
@@ -99,7 +108,7 @@ def test_pdev_matches_direct_filter_and_slopes():
     xf = powerlaw_phase(16384, 0, 1e-9, rng=3)
     p_fm = st.compute(xf, 1.0, "pdev", [16], ci=0.95)
     o_fm = st.compute(xf, 1.0, "oadev", [16], ci=None)
-    assert p_fm.dev[0] / o_fm.dev[0] == pytest.approx(np.sqrt(6.0 / 5.0), rel=0.12)
+    assert p_fm.dev[0] / o_fm.dev[0] == pytest.approx(np.sqrt(6.0 / 5.0), rel=0.05)
     assert p_fm.lo is not None and p_fm.hi is not None and p_fm.lo[0] < p_fm.dev[0] < p_fm.hi[0]
 
     # noisefit accepts pdev results.

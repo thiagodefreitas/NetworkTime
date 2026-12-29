@@ -213,11 +213,16 @@ def _hdev(x, m, tau0):
 
 
 def _pdev(x, m, tau0):
-    """Overlapping parabolic deviation (Vernotte et al., IEEE TUFFC 2016) in O(N) time."""
+    """Overlapping parabolic deviation (Vernotte et al., IEEE TUFFC 2016) in O(N) time.
+
+    The estimator of the paper, as in Stable32 and allantools:
+    ``PVAR = 72 / (M m^4 tau^2) sum_i [sum_{k<m} ((m-1)/2 - k)(x[i+k] - x[i+k+m])]^2`` with
+    ``M = N - 2m + 1``; the inner sums are sliding-window sums, so the cost does not grow with ``m``.
+    """
     if m == 1:
         return _oadev(x, 1, tau0)
     dx = x[m:] - x[:-m]
-    win = m + 1
+    win = m
     if dx.size < win:
         return np.nan, 0
     chunk = max(65536, 4 * win)
@@ -230,7 +235,7 @@ def _pdev(x, m, tau0):
         u = np.arange(seg.size, dtype=float)
         s0 = _window_sums(seg, win)
         s1 = _window_sums(u * seg, win)
-        z = s1 - (np.arange(s0.size, dtype=float) + 0.5 * m) * s0
+        z = s1 - (np.arange(s0.size, dtype=float) + 0.5 * (m - 1)) * s0
         ok = np.isfinite(z)
         if ok.any():
             sum_sq += float(np.dot(z[ok], z[ok]))
@@ -240,8 +245,8 @@ def _pdev(x, m, tau0):
         pos = end - (win - 1)
     if count == 0:
         return np.nan, 0
-    denom = 2.0 * (m * (m + 1) * (m + 2) * tau0 / 12.0) ** 2
-    return float(np.sqrt((sum_sq / count) / denom)), count
+    tau = m * tau0
+    return float(np.sqrt(72.0 * (sum_sq / count) / (m ** 4 * tau * tau))), count
 
 
 class _RangeQuery:

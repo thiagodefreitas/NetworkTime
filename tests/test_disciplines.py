@@ -263,3 +263,22 @@ def test_levine_kalman_uses_voted_variance_scaling():
     s, _ = clock(freq=20e-6, noise=500e-6, hours=24, seed=9)
     r = lockclock(s, kalman=True)
     assert 0.0 < r.meta["gain"] <= 1.0
+
+
+def test_chrony_multi_keeps_truechimers_within_root_distance():
+    # Three servers with 40 ms of delay (root distance 20 ms): 0, 0 and +25 ms all overlap, so all are
+    # truechimers (RFC 5905 keeps all three). The interval must be delay/2 + dispersion, not delay/4.
+    from ntpstats.disciplines import chrony_multi_discipline
+    from ntpstats.estimators import rfc5905_combine
+    from ntpstats.series import TimeSeries
+
+    t = 1.7e9 + 64.0 * np.arange(200)
+    rng = np.random.default_rng(0)
+
+    def mk(off, name, k):
+        return TimeSeries(t + k * 0.3, off + rng.normal(0, 1e-5, t.size), extra={"delay": np.full(t.size, 40e-3)},
+                          meta={"peer": name})
+
+    srcs = [mk(0.0, "a", 0), mk(0.0, "b", 1), mk(25e-3, "c", 2)]
+    assert chrony_multi_discipline(srcs).offset[-1] == pytest.approx(rfc5905_combine(srcs).offset[-1], abs=1e-3)
+    assert chrony_multi_discipline(srcs).offset[-1] > 5e-3
