@@ -105,50 +105,66 @@ def _pair_avar(X, i, j, tau0, ms):
     return r
 
 
+def _klts_grid(centre: float, sd: float, lo: float, hi: float, n_log: int, n_lin: int) -> np.ndarray:
+    """Integration grid for one variance: log-spaced over ``[lo, hi]`` (tails, mass near 0) plus
+    a dense linear part over ``centre +- 8 sd`` (the peak, however narrow)."""
+    lin = np.linspace(max(0.0, centre - 8.0 * sd), centre + 8.0 * sd, n_lin)
+    return np.unique(np.concatenate(([0.0], np.geomspace(lo, hi, n_log), lin[lin >= 0])))
+
+
 def _klts_interval(s_aa: float, s_bb: float, s_ab: float, nu: float, ci: float) -> Tuple[float, float]:
     """KLTS Bayesian credible interval (deviation) for source ``i`` from triplet covariance ``S``.
 
-    Marginalises the Wishart likelihood over ``(v_j, v_k) >= 0`` under a flat
-    positive prior on ``(v_i, v_j, v_k)`` (Lantz, Calosso, Rubiola et al.,
-    IEEE TUFFC 2019), remaining valid down to ``nu = 1`` degree of freedom.
+    ``S`` is the sample covariance of the pair differences (i - j, i - k), whose population value is
+    ``[[v_i + v_j, v_i], [v_i, v_i + v_k]]``; the Wishart likelihood with ``nu`` degrees of freedom
+    (the EDF of the pair variances) is marginalised over ``v_j, v_k >= 0`` under a flat positive prior
+    (Lantz, Calosso, Rubiola et al., IEEE TUFFC 2019). The likelihood falls as ``v^-nu`` in the
+    three variances, so with a flat prior the posterior is proper only for ``nu > 3``: below that
+    the interval is undefined and ``(nan, nan)`` is returned.
+
+    The integrals use grids that adapt to the width of the posterior (about ``sqrt(2 / nu)`` of the
+    variances), so a sharp posterior at large ``nu`` is resolved as well as a broad one.
     """
+    nu_e = float(nu)
+    if not np.isfinite(nu_e) or nu_e <= 3.0:
+        return float("nan"), float("nan")
     s_aa = max(float(s_aa), 1e-300)
     s_bb = max(float(s_bb), 1e-300)
     max_cov = 0.999 * float(np.sqrt(s_aa * s_bb))
     s_ab_c = float(np.clip(s_ab, -max_cov, max_cov))
-    nu_e = max(float(nu), 1.0)
     scale = max(s_aa, s_bb)
-    hi_max = scale * max(12.0, 24.0 / np.sqrt(nu_e))
-    v_grid = np.concatenate((np.array([0.0]), np.geomspace(1e-4 * scale, hi_max, 59)))
-    post = np.empty(v_grid.size, dtype=float)
-    # Use a compact 14x14 log-spaced positive grid for (v_j, v_k).
-    vj_base = np.geomspace(1e-3 * scale, max(6.0 * s_aa, 1e-3 * scale), 14)
-    vk_base = np.geomspace(1e-3 * scale, max(6.0 * s_bb, 1e-3 * scale), 14)
-    dvj = np.gradient(vj_base)
-    dvk = np.gradient(vk_base)
+    sd = 1.5 * scale * np.sqrt(2.0 / nu_e)  # generous: the linear part must contain the peak
+    hi = scale * max(20.0, 1e4 / (nu_e - 3.0))  # the tail falls as v^-(nu-2): reach far at small nu
+    lo = 1e-6 * scale
+    # the log-spaced tails carry real mass only at small nu; at large nu the peak dominates
+    tail = nu_e < 60.0
+    v_grid = _klts_grid(max(s_ab_c, 0.0), sd, lo, hi, 150 if tail else 30, 90)
+    vj_base = _klts_grid(max(s_aa - s_ab_c, 0.0), sd, lo, hi, 40 if tail else 10, 28)
+    vk_base = _klts_grid(max(s_bb - s_ab_c, 0.0), sd, lo, hi, 40 if tail else 10, 28)
     vj, vk = np.meshgrid(vj_base, vk_base, indexing="ij")
-    log_w = np.log(np.outer(dvj, dvk))
-    log_p = np.empty(v_grid.size, dtype=float)
-    for idx, vi in enumerate(v_grid):
-        det = vi * (vj + vk) + vj * vk
-        tr = ((vi + vk) * s_aa + (vi + vj) * s_bb - 2.0 * vi * s_ab_c) / det
-        ll = -0.5 * nu_e * (np.log(det) + tr) + log_w
-        m = float(np.max(ll))
-        log_p[idx] = m + float(np.log(np.sum(np.exp(ll - m))))
-    log_p -= float(np.max(log_p))
-    post = np.exp(log_p)
-    dv = np.gradient(v_grid)
-    cdf = np.cumsum(post * dv)
+    with np.errstate(divide="ignore"):
+        log_w = np.log(np.outer(np.gradient(vj_base), np.gradient(vk_base)))
+    vi = v_grid[:, None, None]
+    det = vi * (vj + vk)[None] + (vj * vk)[None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tr = ((vi + vk[None]) * s_aa + (vi + vj[None]) * s_bb - 2.0 * vi * s_ab_c) / det
+        ll = -0.5 * nu_e * (np.log(det) + tr) + log_w[None]
+    ll = np.where(det > 0, ll, -np.inf).reshape(v_grid.size, -1)
+    m = np.max(ll, axis=1)
+    with np.errstate(invalid="ignore"):
+        log_p = np.where(np.isfinite(m), m + np.log(np.sum(np.exp(ll - m[:, None]), axis=1)), -np.inf)
+    if not np.isfinite(log_p).any():
+        return float("nan"), float("nan")
+    post = np.exp(log_p - float(np.max(log_p)))
+    # trapezoid CDF on the non-uniform grid
+    cdf = np.concatenate(([0.0], np.cumsum(0.5 * (post[1:] + post[:-1]) * np.diff(v_grid))))
     total = float(cdf[-1])
     if total <= 0 or not np.isfinite(total):
-        return 0.0, float(np.sqrt(max(s_ab_c, scale)))
+        return float("nan"), float("nan")
     cdf /= total
     alpha = (1.0 - float(ci)) / 2.0
     lo_v = float(np.interp(alpha, cdf, v_grid))
     hi_v = float(np.interp(1.0 - alpha, cdf, v_grid))
-    if cdf[0] > alpha:
-        lo_v = 0.0
-        hi_v = float(np.interp(float(ci), cdf, v_grid))
     return float(np.sqrt(max(lo_v, 0.0))), float(np.sqrt(max(hi_v, 0.0)))
 
 
@@ -157,8 +173,9 @@ def hat(X: np.ndarray, tau0: float, names: Optional[Sequence[str]] = None, metho
     """Individual Allan variances of the N sources in the rows of ``X`` (phase, s; NaN = gap).
 
     ``ci_method="normal"`` (default) propagates pairwise variances;
-    ``ci_method="klts"`` uses KLTS Bayesian credible intervals valid down to
-    1 degree of freedom (Lantz, Calosso, Rubiola et al., IEEE TUFFC 2019).
+    ``ci_method="klts"`` uses KLTS Bayesian credible intervals (Lantz, Calosso,
+    Rubiola et al., IEEE TUFFC 2019); they are defined for more than 3 degrees of
+    freedom (NaN below, where the flat-prior posterior is improper).
     """
     if method not in METHODS:
         raise ValueError(f"method must be one of {', '.join(METHODS)}")
@@ -230,7 +247,8 @@ def hat(X: np.ndarray, tau0: float, names: Optional[Sequence[str]] = None, metho
                     g = float(np.mean(a[ok] * b[ok])) / (2 * (int(m) * tau0) ** 2)
                     s_ij = float(pv[(min(i, j), max(i, j))][t])
                     s_ik = float(pv[(min(i, k), max(i, k))][t])
-                    nu = float(min(pe[(min(i, j), max(i, j))][t], pe[(min(i, k), max(i, k))][t]))
+                    # Wishart degrees of freedom = the EDF of the pair variances (pe holds EDF / 2)
+                    nu = 2.0 * float(min(pe[(min(i, j), max(i, j))][t], pe[(min(i, k), max(i, k))][t]))
                     lv, hv = _klts_interval(s_ij, s_ik, g, nu, ci)
                     los.append(lv)
                     his.append(hv)

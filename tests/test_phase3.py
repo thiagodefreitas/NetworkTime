@@ -232,3 +232,20 @@ def test_ptp_tc_hop_adds_asymmetry_like_a_bc_and_p2p_is_its_own_exchange():
     assert max(float(np.max(np.abs(x - y))) for x, y in zip(a.te, b.te)) > 1e-9  # not an algebraic copy of E2E
     k = a.t > 300
     assert float(np.mean(b.te[-1][k])) == pytest.approx(float(np.mean(a.te[-1][k])), abs=10e-9)
+
+
+def test_klts_interval_resolves_sharp_posteriors_and_refuses_improper_ones():
+    from ntpstats.hat import _klts_interval
+
+    # source variances v_i = 1, v_j = 2.25, v_k = 4 -> S = [[3.25, 1], [1, 5]]: the interval must contain 1
+    # at every nu, and shrink around it (the old 14x14 grid excluded it at nu = 340 and 1000)
+    widths = []
+    for nu in (50, 340, 1000):
+        lo, hi = _klts_interval(3.25, 5.0, 1.0, nu, 0.683)
+        assert lo < 1.0 < hi
+        widths.append(hi - lo)
+    assert widths[0] > widths[1] > widths[2]
+    lo, hi = _klts_interval(3.25, 5.0, 1.0, 1000, 0.683)
+    assert lo == pytest.approx(0.931, abs=0.01) and hi == pytest.approx(1.063, abs=0.01)  # brute-force reference
+    for nu in (1, 2, 3):  # flat prior: improper posterior
+        assert all(np.isnan(_klts_interval(1.0, 1.0, 0.5, nu, 0.683)))

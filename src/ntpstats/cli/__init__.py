@@ -155,7 +155,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--method", choices=("gcov", "3ch", "nch"), default="gcov")
     s.add_argument("--ci", type=float, default=0.95)
     s.add_argument("--ci-method", choices=("normal", "klts"), default="normal",
-                   help="confidence interval method: normal approximation or KLTS Bayesian (valid down to 1 DOF)")
+                   help="confidence interval method: normal approximation or KLTS Bayesian credible intervals "
+                   "(defined for more than 3 degrees of freedom; NaN below)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_hat)
 
