@@ -2,6 +2,7 @@
 # Copyright (c) 2012-2026 Thiago de Freitas (https://github.com/thiagodefreitas)
 """Phase 4 tests: modular CLI package, new Web UI endpoints, and static asset parity."""
 
+import glob
 import json
 import os
 import re
@@ -164,7 +165,8 @@ def test_static_html_matches_app_js_pages():
     assert render_block is not None
     render_pages = set(re.findall(r'"([a-z]+/[a-z]+)":', render_block.group(1)))
     assert html_pages == render_pages
-    for required in ("analyze/poll", "analyze/sawtooth", "compare/khronos", "comply/validate"):
+    for required in ("analyze/poll", "analyze/sawtooth", "compare/khronos", "comply/validate",
+                     "comply/bounds", "lab/interop"):
         assert required in html_pages
     assert '"pdev"' not in js or "pdev:" in js
 
@@ -214,3 +216,92 @@ def test_python_m_ntpstats_cli_runs():
     out = subprocess.run([sys.executable, "-m", "ntpstats.cli", "--version"], capture_output=True, text=True,
                          check=True).stdout
     assert out.startswith("ntpstats ")
+
+
+def test_web_ui_overhaul_endpoints(clean_store):
+    st, ds = call("POST", "/api/simulate", {"preset": "internet", "duration": 6 * 3600, "seed": 5})
+    assert st == 200
+    sid = ds[0]["id"]
+
+    # bounds against simulator truth
+    st, b = call("GET", f"/api/bounds/{sid}?model=all")
+    assert st == 200 and b["ref_name"] == "true_offset"
+    assert {"clockbound", "truetime", "chrony", "graham"} <= set(b["models"])
+    assert len(b["t"]) == len(b["bound"]) == len(b["error"]) and len(b["t"]) > 1
+    assert max(v for v in b["bound"] if v is not None) > 0
+    st, b_tt = call("GET", f"/api/bounds/{sid}?model=all&plot_model=truetime")
+    assert st == 200 and b_tt["selected"] == "truetime" and max(v for v in b_tt["bound"] if v is not None) > 0
+
+    # overlay estimators + scoring + filtered CSV export
+    for ov in ("kalman-dw", "hull"):
+        st, sr = call("GET", f"/api/series/{sid}?overlay={ov}")
+        assert st == 200 and "overlay" in sr and "scores" in sr and sr["scores"]["overlay"]["rms"] >= 0
+    r_csv = S.dispatch("GET", f"/api/export/{sid}/filtered.csv?overlay=kalman")
+    assert r_csv.status == 200 and b"offset" in r_csv.body
+
+    # gapped ADEV on stability
+    st, stab = call("GET", f"/api/stability/{sid}?kinds=oadev&gapped=1")
+    assert st == 200 and "gapped_adev" in stab
+
+    # noise TOML and INET snippet
+    st, nz = call("GET", f"/api/noise/{sid}")
+    assert st == 200 and "[clock]" in nz["scenario_toml"] and "inet_ini" in nz
+
+    # holdover backtest
+    st, ho = call("GET", f"/api/holdover/{sid}?horizon=3600&backtest=4")
+    assert st == 200 and "backtest" in ho
+
+    # custom scenario simulation
+    st, cds = call("POST", "/api/simulate", {
+        "custom": {"name": "ui-custom", "duration": 4 * 3600, "poll": 64, "queue_mean": 0.002,
+                   "burst_corr": 0.3, "delay_ramp": 1e-7, "seed": 9}
+    })
+    assert st == 200 and cds[0]["name"] == "ui-custom" and cds[0]["samples"] > 100
+
+    # interop endpoint (synthetic JSONL + bundled if present)
+    sample = "\n".join([
+        json.dumps({"run": "2026-12-01T00:00:00Z", "time": 1796083200.0, "schema": 1, "test": "ntp4",
+                    "server": "a.example", "address": "192.0.2.1", "ok": True, "offset": 0.001, "delay": 0.02}),
+        json.dumps({"run": "2026-12-01T00:00:00Z", "time": 1796083201.0, "schema": 1, "test": "ntp4",
+                    "server": "b.example", "address": "192.0.2.2", "ok": True, "offset": -0.001, "delay": 0.02}),
+    ]).encode()
+    r_io = S.dispatch("POST", "/api/interop", {"Content-Type": "text/plain"}, sample)
+    assert r_io.status == 200, r_io.body
+    io_doc = json.loads(r_io.body)
+    assert io_doc["lines"] == 2 and "robustness" in io_doc and "summary" in io_doc
+
+    if glob.glob("data/interop/**/*.jsonl", recursive=True):
+        st, bundled = call("POST", "/api/interop", {"bundled": True})
+        assert st == 200 and bundled["lines"] > 0 and "robustness" in bundled
+
+    # regressions: native bounds without bound column -> 400 (not 404)
+    st, nb = call("GET", f"/api/bounds/{sid}?model=native")
+    assert st == 400 and "bound" in nb["error"]
+
+    # regressions: delay-requiring overlays degrade gracefully with overlay_error on delay-less series
+    nodelay_id = S.STORE.add(TimeSeries(np.arange(100.0) * 64.0, np.zeros(100), name="nodelay"))
+    for ov in ("mindelay", "hull"):
+        st, sr = call("GET", f"/api/series/{nodelay_id}?overlay={ov}")
+        assert st == 200 and "overlay_error" in sr and "overlay" not in sr
+
+    # regressions: bench bounds_model works for multi-server presets & estimators
+    st, br = call("POST", "/api/bench", {
+        "scenarios": ["falseticker"], "estimators": ["raw", "rfc5905"],
+        "seeds": [1], "duration": 7200, "bounds_model": "truetime",
+    })
+    assert st == 200
+    assert {row["estimator"] for row in br["bounds"]} == {"raw", "rfc5905"}
+
+    # regressions: custom simulation input validation -> 400
+    for bad in (
+        {"duration": -10, "poll": 64},
+        {"duration": 3600, "poll": 64, "loss": 1.2},
+        {"duration": 3600, "poll": 64, "burst_corr": 1.5},
+        {"duration": 3600, "poll": 64, "pareto_alpha": 0.5},
+    ):
+        st, err = call("POST", "/api/simulate", {"custom": bad})
+        assert st == 400 and "error" in err
+
+    # regressions: roughtime bounds validation -> 400
+    st, err = call("POST", "/api/roughtime", {"rounds": 99})
+    assert st == 400 and "rounds" in err["error"]

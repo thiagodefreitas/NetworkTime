@@ -19,8 +19,8 @@ pytestmark = pytest.mark.skipif(os.environ.get("NTPSTATS_BROWSER_TEST") != "1",
 PAGES = ["analyze/overview", "analyze/offset", "analyze/stability", "analyze/distribution", "analyze/network",
          "analyze/spectrum", "analyze/holdover", "analyze/events", "analyze/poll", "analyze/sawtooth",
          "compare/table", "compare/fleet", "compare/reference", "compare/hat", "compare/khronos",
-         "comply/timeerror", "comply/audit", "comply/validate",
-         "lab/simulate", "lab/bench", "lab/chain", "live/monitor"]
+         "comply/timeerror", "comply/audit", "comply/validate", "comply/bounds",
+         "lab/simulate", "lab/bench", "lab/chain", "lab/interop", "live/monitor"]
 
 
 def _launch_chromium(p, **kw):
@@ -223,4 +223,65 @@ def test_phase4_pages_and_controls(ui):
     ui.click("#ch-run")
     ui.wait_for_function("document.querySelector('#ch-note').textContent.includes('IEEE 802.1AS')", timeout=60000)
     assert ui.query_selector("#ch-table table") is not None
+    assert not ui.errors, ui.errors
+
+
+def test_overhaul_tools_and_pages(ui):
+    # Ensure a simulated dataset is active for bounds + offset scoring
+    ui.goto(ui.base + "#/lab/simulate")
+    ui.fill("#sim-hours", "6")
+    ui.fill("#sim-seed", "21")
+    before = ui.evaluate("document.querySelectorAll('#datasets li').length")
+    ui.click("#presets [data-preset=internet]")
+    ui.wait_for_function(f"document.querySelectorAll('#datasets li').length === {before + 1}", timeout=20000)
+
+    # Comply -> Bounds against simulator truth + click row to switch envelope
+    ui.goto(ui.base + "#/comply/bounds")
+    ui.wait_for_selector("#bo-verdict .verdict", timeout=20000)
+    ui.wait_for_selector("#chart-bounds canvas", timeout=20000)
+    ui.wait_for_selector("#bo-table table", timeout=20000)
+    ui.click("#bo-table tr[data-model=truetime]")
+    ui.wait_for_function("document.querySelector('#bo-table tr[data-model=truetime]')?.classList.contains('selected')", timeout=10000)
+
+    # Analyze -> Offset overlay + score strip
+    ui.goto(ui.base + "#/analyze/offset")
+    ui.select_option("#overlay", "kalman-dw")
+    ui.wait_for_selector("#offset-scores:not([hidden])", timeout=20000)
+    assert "better" in ui.text_content("#offset-scores") or "worse" in ui.text_content("#offset-scores")
+
+    # Analyze -> Stability preset + noise TOML copy button
+    ui.goto(ui.base + "#/analyze/stability")
+    ui.click("#stab-presets [data-sp=metrology]")
+    ui.wait_for_function("document.querySelector('#kinds [data-kind=pdev]').classList.contains('on')", timeout=10000)
+    ui.check("#noisefit")
+    ui.wait_for_selector("#noise-wrap:not([hidden])", timeout=20000)
+    assert ui.query_selector("#copy-noise-toml") is not None
+
+    # Lab -> Interop bundled dataset + test filter reload
+    ui.goto(ui.base + "#/lab/interop")
+    ui.click("#io-bundled")
+    ui.wait_for_selector("#io-cards .card", timeout=30000)
+    ui.select_option("#io-view", "summary")
+    ui.wait_for_selector("#io-table table", timeout=20000)
+    ui.select_option("#io-test", "ntp4")
+    ui.wait_for_selector("#io-table table", timeout=20000)
+    ui.select_option("#io-test", "")
+    ui.wait_for_selector("#io-table table", timeout=20000)
+
+    # Lab -> Simulate custom scenario builder
+    ui.goto(ui.base + "#/lab/simulate")
+    ui.evaluate("document.querySelector('#sim-custom-details').open = true")
+    before = ui.evaluate("document.querySelectorAll('#datasets li').length")
+    ui.fill("#sim-custom-form input[name=hours]", "4")
+    ui.fill("#sim-custom-form input[name=name]", "custom-ui")
+    ui.click("#sim-custom-form button[type=submit]")
+    ui.wait_for_function(f"document.querySelectorAll('#datasets li').length === {before + 1}", timeout=20000)
+
+    # Timing calculator dialog
+    ui.click("#calc-btn")
+    ui.wait_for_selector("#calc[open]", timeout=10000)
+    ui.fill("#calc-freq", "10")
+    assert "864 ms/day" in ui.text_content("#calc-freq-out")
+    ui.keyboard.press("Escape")
+    assert not ui.evaluate("document.querySelector('#calc').open")
     assert not ui.errors, ui.errors

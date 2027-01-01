@@ -213,6 +213,35 @@ def _clean(o):
 
 
 # ----------------------------------------------------------------- handlers
+def _is_known_overlay(overlay: str) -> bool:
+    if overlay in ("kalman", "rts", "mindelay"):
+        return True
+    from ..estimators import available
+
+    ests = available()
+    return overlay in ests and not ests[overlay].multi
+
+
+def _run_overlay(s: TimeSeries, overlay: str):
+    """Run a named single-server overlay estimator or Kalman/RTS/min-delay filter."""
+    if overlay in ("kalman", "rts"):
+        kr = kalman(s, smooth=overlay == "rts")
+        ov = TimeSeries(s.t, kr.phase, name="RTS smoother" if overlay == "rts" else "Kalman filter")
+        return ov, {"r": kr.r, "q_phase": kr.q_phase, "q_freq": kr.q_freq}
+    if overlay == "mindelay":
+        if "delay" not in s.extra:
+            raise ValueError("min-delay filter requires a round-trip delay column")
+        md = min_delay_filter(s)
+        return TimeSeries(md.t, md.offset, name="min-delay filter", extra=md.extra, meta=md.meta), None
+    from ..estimators import available
+
+    ests = available()
+    if overlay in ests and not ests[overlay].multi:
+        ov = ests[overlay].fit(s)
+        return ov, None
+    raise ValueError(f"unknown overlay {overlay!r}")
+
+
 def api_series(sid, params):
     s = _prepare(sid, params)
     det = _q(params, "detrend", None)
@@ -230,20 +259,40 @@ def api_series(sid, params):
     }
     overlay = _q(params, "overlay", None)
     trend = s.offset - y  # what detrending removed, re-applied to overlays
-    if overlay in ("kalman", "rts"):
-        kr = kalman(s, smooth=overlay == "rts")
-        out["overlay"] = {
-            "label": "RTS smoother" if overlay == "rts" else "Kalman filter",
-            "t": out["t"],
-            "offset": _f((kr.phase - trend)[idx]),
-            "params": {"r": kr.r, "q_phase": kr.q_phase, "q_freq": kr.q_freq},
-        }
-    elif overlay == "mindelay" and "delay" in s.extra:
-        md = min_delay_filter(s)
-        keep = np.searchsorted(s.t, md.t)
-        out["overlay"] = {"label": "min-delay filter", "t": _f(md.t), "offset": _f(md.offset - trend[keep])}
+    ov_series: Optional[TimeSeries] = None
+    if overlay:
+        if not _is_known_overlay(overlay):
+            raise ValueError(f"unknown overlay {overlay!r}")
+        try:
+            ov_series, ov_params = _run_overlay(s, overlay)
+        except ValueError as exc:
+            out["overlay_error"] = str(exc)
+        else:
+            if np.array_equal(ov_series.t, s.t):
+                ov_t = out["t"]
+                ov_y = _f((ov_series.offset - trend)[idx])
+            else:
+                ov_trend = np.interp(ov_series.t, s.t, trend)
+                oi = _decimate(ov_series.t, ov_series.offset - ov_trend, max_points)
+                ov_t = _f(ov_series.t[oi])
+                ov_y = _f((ov_series.offset - ov_trend)[oi])
+            ov_doc: Dict[str, Any] = {"label": ov_series.name or overlay, "t": ov_t, "offset": ov_y}
+            if ov_params is not None:
+                ov_doc["params"] = ov_params
+            out["overlay"] = ov_doc
     if "true_offset" in s.extra:
         out["truth"] = _f((s.extra["true_offset"] - trend)[idx])
+        if ov_series is not None:
+            from ..analysis import compare as _compare
+
+            truth_ts = TimeSeries(s.t, s.extra["true_offset"], name="true_offset")
+            try:
+                out["scores"] = {
+                    "raw": _clean(_compare(s, truth_ts)),
+                    "overlay": _clean(_compare(ov_series, truth_ts)),
+                }
+            except ValueError:
+                pass
     return out
 
 
@@ -268,7 +317,25 @@ def api_stability(sid, params):
         if mask is not None and mask.kind == r.kind:
             d["mask"] = dict(mask_check(r, mask), taus=mask.taus.tolist(), limits=mask.limits.tolist())
         out.append(d)
-    return {"id": sid, "name": s.name, "results": out}
+    resp: Dict[str, Any] = {"id": sid, "name": s.name, "results": out}
+    if _q(params, "gapped", "") in ("1", "true", "yes"):
+        from ..stability import gapped_freq_adev
+
+        try:
+            _, x, dt = s.to_uniform(tau0=tau0, max_gap=max_gap)
+            if det:
+                ok = np.isfinite(x)
+                if int(ok.sum()) >= 3:
+                    t_u = np.arange(x.size, dtype=float) * dt
+                    x = x.copy()
+                    x[ok] = _detrend(t_u[ok], x[ok], det)
+            y_frac = np.diff(x) / dt
+            if y_frac.size >= 4:
+                gr = gapped_freq_adev(y_frac, dt, taus=taus, ci=ci)
+                resp["gapped_adev"] = _clean(gr.as_dict())
+        except ValueError:
+            resp["gapped_adev"] = None
+    return resp
 
 
 def api_dynamic(sid, params):
@@ -323,8 +390,22 @@ def api_noise(sid, params):
     top = float(nf.meta.get("max_tau", nf.tau0 * 1e3))
     taus = nf.tau0 * np.unique(np.round(np.logspace(0, np.log10(max(top / nf.tau0, 2.0)), 40)).astype(int))
     curves = {k: {"taus": _f(taus), "dev": _f(nf.predict(k, taus))} for k in kinds}
+    h_lines = "\n".join(f'"{a}" = {v:.6e}' for a, v in nf.h.items() if v > 0)
+    scenario_toml = (
+        f"# statistically equivalent clock for {s.name} (ntpstats {__version__})\n"
+        "[clock]\nfreq_offset = 0.0\ndrift = 0.0\n[clock.h_alpha]\n" + h_lines + "\n"
+    )
+    inet_ini = ""
+    try:
+        from ..simio import inet_oscillator
+
+        osc = inet_oscillator(nf.h, drift=nf.drift, tau0=nf.tau0)
+        inet_ini = str(osc.get("ini", ""))
+    except Exception:
+        inet_ini = ""
     d = nf.as_dict()
-    d.update({"id": sid, "name": s.name, "curves": curves, "alphas": list(ALPHAS)})
+    d.update({"id": sid, "name": s.name, "curves": curves, "alphas": list(ALPHAS),
+              "scenario_toml": scenario_toml, "inet_ini": inet_ini})
     return _clean(d)
 
 
@@ -363,7 +444,18 @@ def api_holdover(sid, params):
                         temperature=temp_series, temp_swing=temp_swing)
     d = r.as_dict()
     d.update({"id": sid, "name": s.name})
-    return _clean(d)
+    bt_n = _q(params, "backtest", 0, int)
+    if bt_n and bt_n > 0:
+        from ..holdover import backtest as _backtest
+        from ..holdover import phase_from
+
+        try:
+            _, x, tau0 = phase_from(s, _q(params, "source", "offset"))
+            d["backtest"] = _backtest(x, tau0, horizon, trials=min(bt_n, 30),
+                                      model=_q(params, "model", "frequency"), ci=r.ci)
+        except ValueError as exc:
+            d["backtest"] = {"error": str(exc)}
+    return _clean(json.loads(json.dumps(d, default=_json_default)))
 
 
 def api_poll(sid, params):
@@ -606,10 +698,136 @@ def api_estimators():
             "presets": list(PRESETS)}
 
 
+def api_bounds(sid, params):
+    from ..bounds import compute_bound, evaluate_bounds
+    from ..bounds import validate as validate_bounds
+
+    s = _prepare(sid, params)
+    ref_id = _q(params, "ref", "")
+    if ref_id and ref_id != "__truth__":
+        ref = STORE.get(ref_id)
+    elif "true_offset" in s.extra:
+        ref = TimeSeries(s.t, s.extra["true_offset"], name="true_offset")
+    else:
+        raise ValueError("select a reference dataset, or open a simulated dataset with true_offset")
+    model = _q(params, "model", "all")
+    max_drift = _q(params, "max_drift", None, float)
+    ref_unc = _q(params, "ref_uncertainty", None, float)
+    plot_model = _q(params, "plot_model", "clockbound" if model == "all" else model)
+    models_out: Dict[str, Any] = {}
+    if model == "all":
+        candidates = ("clockbound", "truetime", "chrony", "graham")
+        models_out = evaluate_bounds(s, ref, models=candidates, max_drift=max_drift, reference_uncertainty=ref_unc)
+        if plot_model not in candidates:
+            plot_model = "clockbound"
+        b = compute_bound(s, model=plot_model, max_drift=max_drift)
+    elif model == "native":
+        if "bound" not in s.extra:
+            raise ValueError("dataset has no native 'bound' column (choose ClockBound, TrueTime, chrony, or Graham)")
+        b = s
+        models_out["native"] = validate_bounds(b, ref, reference_uncertainty=ref_unc)
+        plot_model = "native"
+    else:
+        b = compute_bound(s, model=model, max_drift=max_drift)
+        models_out[model] = validate_bounds(b, ref, reference_uncertainty=ref_unc)
+        plot_model = model
+    lo_t = max(float(b.t[0]), float(ref.t[0]))
+    hi_t = min(float(b.t[-1]), float(ref.t[-1]))
+    if hi_t > lo_t:
+        bt = b.between(lo_t, hi_t)
+        err = np.interp(bt.t, ref.t, ref.offset) - bt.offset  # true time - window centre (matches bounds.validate)
+        if "bound" in bt.extra:
+            half = np.asarray(bt.extra["bound"], dtype=float)
+        elif "earliest" in bt.extra and "latest" in bt.extra:
+            half = 0.5 * (np.asarray(bt.extra["latest"], dtype=float) - np.asarray(bt.extra["earliest"], dtype=float))
+        else:
+            half = np.zeros_like(err)
+        idx = _decimate(bt.t, np.abs(err) + np.abs(half), _q(params, "max_points", 2500, int))
+        t_out, bound_out, err_out = _f(bt.t[idx]), _f(half[idx]), _f(err[idx])
+    else:
+        t_out, bound_out, err_out = [], [], []
+    return _clean(json.loads(json.dumps({
+        "id": sid,
+        "name": s.name,
+        "ref_name": ref.name,
+        "selected": plot_model,
+        "models": models_out,
+        "t": t_out,
+        "bound": bound_out,
+        "error": err_out,
+    }, default=_json_default)))
+
+
+def api_interop(body: Dict[str, Any], raw: bytes, params):
+    import glob
+
+    from ..khronos import interop_khronos
+    from ..research import interop_robustness, interop_summary, interop_trend
+
+    lines: List[str] = []
+    if body.get("bundled"):
+        if not LIVE_AVAILABLE:
+            raise ValueError("bundled data/interop is only available on the local server")
+        base = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))), "data", "interop")
+        if not os.path.isdir(base):
+            base = os.path.join(os.getcwd(), "data", "interop")
+        files = sorted(glob.glob(os.path.join(base, "**", "*.jsonl"), recursive=True))
+        if not files:
+            raise ValueError("no bundled data/interop/*.jsonl files found")
+        for f in files:
+            with open(f, encoding="utf-8") as fh:
+                lines.extend(fh.read().splitlines())
+    else:
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+    lines = [ln for ln in lines if ln.strip()]
+    if not lines:
+        raise ValueError("no JSONL records supplied")
+    test_filter = _q(params, "test", None) or body.get("test") or None
+    shift = float(body.get("shift", _q(params, "shift", 1e-3, float)))
+    m = int(body.get("m", _q(params, "m", 15, int)))
+    w = float(body.get("w", _q(params, "w", 0.025, float)))
+    h = float(body.get("h", _q(params, "h", 0.03, float)))
+    summ = interop_summary(lines)
+    trend = interop_trend(lines, shift=shift)
+    if test_filter:
+        summ = [r for r in summ if r["test"] == test_filter]
+        trend = [r for r in trend if r["test"] == test_filter]
+    rob = interop_robustness(lines, tests=[str(test_filter)] if test_filter else None)
+    kh = interop_khronos(lines, m=m, w=w, h=h, tests=[str(test_filter)] if test_filter else None)
+    return _clean(json.loads(json.dumps({
+        "lines": len(lines),
+        "summary": summ,
+        "trend": trend,
+        "robustness": rob,
+        "khronos": kh,
+    }, default=_json_default)))
+
+
+def api_roughtime(body: Dict[str, Any]):
+    if not LIVE_AVAILABLE:
+        raise ValueError("Roughtime queries require the local server")
+    from .. import roughtime as rt
+
+    rounds = int(body.get("rounds", 1))
+    timeout = float(body.get("timeout", 3.0))
+    if not 1 <= rounds <= 10:
+        raise ValueError("rounds must be between 1 and 10")
+    if not (math.isfinite(timeout) and 0.5 <= timeout <= 30.0):
+        raise ValueError("timeout must be between 0.5 and 30 seconds")
+    known = rt.load_servers()
+    names = body.get("servers") or []
+    servers = [rt.Server.parse(str(x), known) for x in names] if names else known
+    m = rt.measure(servers, rounds=rounds, timeout=timeout, tcp=bool(body.get("tcp", False)))
+    doc = m.as_dict()
+    doc["local_bound"] = m.local_bound()
+    doc["consistent"] = m.consistent
+    return _clean(json.loads(json.dumps(doc, default=_json_default)))
+
+
 def api_bench(body):
     from dataclasses import replace as _replace
 
-    from ..bench import run_bench, summarize
+    from ..bench import run_bench, score_bounds, summarize
     from ..trace import TracePath, from_series
 
     scenarios = []
@@ -626,11 +844,34 @@ def api_bench(body):
             raise ValueError(f"unknown scenario {spec}")
     seeds = [int(x) for x in body.get("seeds", [1, 2])][:10]
     duration = float(body["duration"]) if body.get("duration") else None
+    warmup = float(body.get("warmup", 1800.0))
     if duration and duration > 7 * 86400:
         raise ValueError("duration too long for the UI (at most 7 days)")
-    rows = run_bench(scenarios, body.get("estimators") or None, seeds, duration=duration,
-                     warmup=float(body.get("warmup", 1800.0)))
-    return _clean({"rows": rows, "table": summarize(rows)})
+    est_names = body.get("estimators") or None
+    rows = run_bench(scenarios, est_names, seeds, duration=duration, warmup=warmup)
+    resp: Dict[str, Any] = {"rows": rows, "table": summarize(rows)}
+    bounds_model = str(body.get("bounds_model") or "").strip()
+    if bounds_model:
+        from .. import estimators as est_mod
+        from ..simulate import simulate_multi
+
+        avail = est_mod.available()
+        b_rows: List[Dict[str, Any]] = []
+        picked = est_names or [r["estimator"] for r in resp["table"][:4]]
+        for s_name, sc in scenarios:
+            sc_use = _replace(sc, seed=seeds[0], duration=duration or sc.duration)
+            meas, truth = simulate_multi(sc_use, name=s_name)
+            for en in picked:
+                if en not in avail:
+                    continue
+                try:
+                    est_ts = est_mod.run(avail[en], meas)
+                    sb = score_bounds(est_ts, truth, model=bounds_model, warmup=warmup)
+                    b_rows.append({"scenario": s_name, "estimator": en, "model": bounds_model, **sb})
+                except Exception:
+                    continue
+        resp["bounds"] = b_rows
+    return _clean(json.loads(json.dumps(resp, default=_json_default)))
 
 
 def api_chain(body):
@@ -686,19 +927,74 @@ def api_chain(body):
 
 
 def api_simulate(body):
-    preset = str(body.get("preset", "internet"))
-    if preset not in PRESETS:
-        raise ValueError(f"unknown preset {preset}")
     from dataclasses import replace as _replace
 
-    sc = _replace(PRESETS[preset], seed=int(body.get("seed", 1)))
-    if body.get("duration"):
-        sc.duration = float(body["duration"])
-    if body.get("poll"):
-        sc.poll = float(body["poll"])
+    from ..simulate import ClockModel, PathEvent, PathModel, Scenario
+
+    custom = body.get("custom")
+    if isinstance(custom, dict):
+        dur = float(custom.get("duration", body.get("duration", 86400.0)))
+        poll = float(custom.get("poll", body.get("poll", 64.0)))
+        seed = int(custom.get("seed", body.get("seed", 1)))
+        h_raw = custom.get("h_alpha")
+        h_alpha = {int(k): float(v) for k, v in h_raw.items() if float(v) > 0} if isinstance(h_raw, dict) and h_raw else None
+        clock = ClockModel(
+            freq_offset=float(custom.get("freq_offset", 5e-6)),
+            drift=float(custom.get("drift", 1e-11)),
+            white_fm_adev1=float(custom.get("white_fm_adev1", 1e-9)),
+            rw_fm_adev1=float(custom.get("rw_fm_adev1", 1e-11)),
+            tempco=float(custom.get("tempco", 0.0)),
+            temp_amplitude=float(custom.get("temp_amplitude", 0.0)),
+            temp_quad=float(custom.get("temp_quad", 0.0)),
+            h_alpha=h_alpha,
+        )
+        events = []
+        ramp = float(custom.get("delay_ramp", 0.0))
+        cyc_amp = float(custom.get("cyclic_amp", 0.0))
+        cyc_per = float(custom.get("cyclic_period", 0.0))
+        if ramp or (cyc_amp and cyc_per):
+            events.append(PathEvent(start=dur * 0.25, delay_ramp=ramp, cyclic_amp=cyc_amp, cyclic_period=cyc_per))
+        asym = float(custom.get("asymmetry", 0.0))
+        q_mean = float(custom.get("queue_mean", 1e-3))
+        load_f = float(custom.get("load", 0.5))
+        burst = float(custom.get("burst_corr", 0.0))
+        pareto = float(custom["pareto_alpha"]) if custom.get("pareto_alpha") not in (None, "", 0, "0") else None
+        base = float(custom.get("base_delay", 5e-3))
+        loss = float(custom.get("loss", 0.0))
+        if not (math.isfinite(load_f) and 0.0 <= load_f <= 1.0):
+            raise ValueError("load must be between 0 and 1")
+        if not (math.isfinite(loss) and 0.0 <= loss < 1.0):
+            raise ValueError("loss must be in [0, 1)")
+        if not (math.isfinite(burst) and 0.0 <= burst < 1.0):
+            raise ValueError("burst_corr must be in [0, 1)")
+        if not (math.isfinite(q_mean) and q_mean >= 0.0):
+            raise ValueError("queue_mean must be >= 0")
+        if not (math.isfinite(base) and base >= 0.0):
+            raise ValueError("base_delay must be >= 0")
+        if pareto is not None and not (math.isfinite(pareto) and pareto > 1.0):
+            raise ValueError("pareto_alpha must be > 1")
+        fwd = PathModel(base=base + max(0.0, asym), queue_mean=q_mean, load=load_f,
+                        events=events, burst_corr=burst, pareto_alpha=pareto)
+        bwd = PathModel(base=base + max(0.0, -asym), queue_mean=q_mean, load=load_f,
+                        burst_corr=burst, pareto_alpha=pareto)
+        label = str(custom.get("name") or f"custom (seed {seed})")
+        sc = Scenario(duration=dur, poll=poll, clock=clock, forward=fwd, backward=bwd,
+                      loss=loss, seed=seed, name=label)
+    else:
+        preset = str(body.get("preset", "internet"))
+        if preset not in PRESETS:
+            raise ValueError(f"unknown preset {preset}")
+        sc = _replace(PRESETS[preset], seed=int(body.get("seed", 1)))
+        if body.get("duration"):
+            sc.duration = float(body["duration"])
+        if body.get("poll"):
+            sc.poll = float(body["poll"])
+        label = f"simulated {preset} (seed {sc.seed})"
+    if not (math.isfinite(sc.duration) and math.isfinite(sc.poll) and sc.poll > 0 and sc.duration >= 2 * sc.poll):
+        raise ValueError("duration and poll must be positive finite values with duration >= 2 * poll")
     if sc.duration / sc.poll > 2e6:
         raise ValueError("simulation too large")
-    meas, _truth = simulate_ntp(sc, name=f"simulated {preset} (seed {sc.seed})")
+    meas, _truth = simulate_ntp(sc, name=label)
     return [STORE.describe(STORE.add(meas))]
 
 
@@ -927,7 +1223,7 @@ _GET_ROUTES = {
     "audit": lambda sid, p: api_audit(sid, p), "trace": lambda sid, p: api_trace(sid, p),
     "compare": lambda sid, p: api_compare(sid, p), "health": lambda sid, p: api_health(sid, p),
     "poll": lambda sid, p: api_poll(sid, p), "sawtooth": lambda sid, p: api_sawtooth(sid, p),
-    "validate": lambda sid, p: api_validate(sid, p),
+    "validate": lambda sid, p: api_validate(sid, p), "bounds": lambda sid, p: api_bounds(sid, p),
 }
 
 
@@ -963,6 +1259,12 @@ def _dispatch_get(route, params) -> ApiResponse:
         name = STORE.get(sid).name.replace(" ", "_").replace("/", "_")
         if what == "series.csv":
             text = export_csv(sid, params)
+        elif what == "filtered.csv":
+            s = _prepare(sid, params)
+            ov, _ = _run_overlay(s, _q(params, "overlay", "kalman"))
+            buf = io.StringIO()
+            ov.to_csv(buf)
+            text = buf.getvalue()
         elif what == "stability.csv":
             text = export_stability_csv(sid, params)
         elif what == "report.html":
@@ -1019,11 +1321,34 @@ def _dispatch_post(route, params, headers, raw: bytes) -> ApiResponse:
             mid = f"m{len(STORE.masks) + 1}"
             STORE.masks[mid] = mask
         return _json_response(dict(mask.as_dict(), id=mid))
+    if route == ["interop"]:
+        ctype = headers.get("content-type", "")
+        body_i: Dict[str, Any] = {}
+        if "json" in ctype or raw.lstrip().startswith(b"{"):
+            try:
+                parsed = json.loads(raw or b"{}")
+                if isinstance(parsed, dict):
+                    body_i = parsed
+            except ValueError:
+                body_i = {}
+        return _json_response(api_interop(body_i, raw, params))
     body = json.loads(raw or b"{}")
     if route == ["query"]:
-        r = query(str(body.get("server", "")).strip(), timeout=float(body.get("timeout", 2.0)),
-                  version=int(body.get("version", 4)))
+        host = str(body.get("server", "")).strip()
+        timeout = float(body.get("timeout", 2.0))
+        if body.get("nts"):
+            from ..nts import NTSSession
+
+            r = NTSSession(host, timeout=timeout).query()
+        elif body.get("interleaved"):
+            from ..sntp import query_interleaved
+
+            r = query_interleaved(host, timeout=timeout)
+        else:
+            r = query(host, timeout=timeout, version=int(body.get("version", 4)))
         return _json_response(r.as_dict())
+    if route == ["roughtime"]:
+        return _json_response(api_roughtime(body))
     if route == ["simulate"]:
         return _json_response(api_simulate(body))
     if route == ["bench"]:

@@ -5,6 +5,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>ntpstats</title>
 <meta name="author" content="Thiago de Freitas">
 <meta name="description" content="Network time analysis: NTP, PTP, stability, time error, audit and simulation">
@@ -25,6 +26,8 @@
   <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
   <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-calc" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 12h2M14 12h2M8 16h2M14 16h2"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M12 4v11"/><path d="M7 10l5 5 5-5"/></symbol>
 </svg>
 
 <header class="topbar">
@@ -41,6 +44,8 @@
     <label class="btn primary" title="Open logs, captures or CSV (or drop them anywhere)">
       <input id="file-input" type="file" multiple hidden><svg><use href="#i-open"/></svg><span>Open</span>
     </label>
+    <button class="iconbtn" id="calc-btn" title="Timing calculator &amp; reference (C)" aria-label="Timing calculator"><svg><use href="#i-calc"/></svg></button>
+    <button class="iconbtn" id="export-btn" popovertarget="export-menu" title="Export &amp; CLI command" aria-label="Export menu"><svg><use href="#i-download"/></svg></button>
     <button class="iconbtn" id="theme" title="Light or dark theme (T)"><svg><use href="#i-sun"/></svg></button>
     <button class="iconbtn" id="help-btn" title="Keyboard shortcuts (?)"><svg><use href="#i-help"/></svg></button>
   </div>
@@ -58,6 +63,12 @@
   <aside class="sidebar" id="sidebar">
     <div class="side-head">
       <b>Datasets</b><span class="hint" id="ds-count"></span>
+      <span class="grow"></span>
+      <div class="side-actions">
+        <button class="btn xs ghost" id="ds-all" title="Overlay all datasets">All</button>
+        <button class="btn xs ghost" id="ds-none" title="Clear overlays">None</button>
+        <button class="btn xs ghost" id="ds-clear" title="Remove all datasets">Clear</button>
+      </div>
     </div>
     <input id="ds-filter" class="filter" type="search" placeholder="Filter  ( / )" aria-label="Filter datasets">
     <ul id="datasets" class="datasets"></ul>
@@ -101,29 +112,42 @@
     <!-- ========================= ANALYZE ========================= -->
     <section class="page" data-page="analyze/overview" data-title="Overview">
       <div id="welcome" class="welcome">
-        <h2>Network time analysis</h2>
-        <p>Open a log or capture, or start from a demo. Everything runs on this machine.</p>
+        <div class="hero-head">
+          <div>
+            <h2>Network time workbench</h2>
+            <p>Validate NTP, NTS, PTP and GNSS records with NIST SP 1065 stability, G.8260 time error, UTC audit bounds, and closed-loop simulation — 100 % local.</p>
+          </div>
+          <div class="hero-actions">
+            <button class="btn small primary" data-demo="internet">Try Internet sim</button>
+            <button class="btn small" data-demo="ptp-tc">PTP + TC</button>
+            <button class="btn small" data-demo="pool-attack">Pool attack</button>
+            <button class="btn small" data-demo="delay-attack">Delay attack</button>
+          </div>
+        </div>
         <div class="tiles">
-          <a href="#/analyze/stability" class="tile"><b>Stability</b><span>ADEV … TheoH, MTIE with χ² intervals and noise ID</span></a>
-          <a href="#/comply/timeerror" class="tile"><b>Time error</b><span>max|TE|, cTE, dTE_L/dTE_H, MTIE of dTE_L</span></a>
-          <a href="#/comply/audit" class="tile"><b>Audit</b><span>UTC error bound, verdict and evidence report</span></a>
-          <a href="#/compare/hat" class="tile"><b>Cornered hat</b><span>which of three clocks is the noisy one</span></a>
-          <a href="#/lab/bench" class="tile"><b>Bench</b><span>score estimators against ground truth</span></a>
-          <a href="#/lab/chain" class="tile"><b>PTP chain</b><span>boundary clocks against a time-error budget</span></a>
+          <a href="#/analyze/stability" class="tile"><span class="eyebrow">Metrology</span><b>Stability &amp; noise</b><span>ADEV, MDEV, PDEV … TheoH, gapped AVAR, h_α noise fit</span></a>
+          <a href="#/comply/timeerror" class="tile"><span class="eyebrow">Telecom</span><b>Time error (G.8260)</b><span>max|TE|, cTE, dTE_L/H, MTIE/TDEV, PDV metrics</span></a>
+          <a href="#/comply/audit" class="tile"><span class="eyebrow">Compliance</span><b>UTC audit &amp; bounds</b><span>Error bounds, coverage verification &amp; evidence HTML</span></a>
+          <a href="#/compare/khronos" class="tile"><span class="eyebrow">Security</span><b>Khronos &amp; cornered hat</b><span>RFC 9523 defense, N-CH &amp; Wishart KLTS intervals</span></a>
+          <a href="#/lab/bench" class="tile"><span class="eyebrow">Bench</span><b>Research bench</b><span>Score 20+ estimators &amp; bound models against truth</span></a>
+          <a href="#/lab/interop" class="tile"><span class="eyebrow">Interop</span><b>Interop &amp; robustness</b><span>Pool concentration, aliases, trends &amp; Khronos runs</span></a>
         </div>
       </div>
       <div id="ov-health" class="health" hidden>
         <div class="health-main"><span id="ov-verdict" class="vb">–</span><span id="ov-health-text"></span></div>
-        <label title="The accuracy this clock must keep; the verdict checks |offset| and the error bound against it">Target ±
-          <select id="ov-target">
-            <option value="0.0001">100 µs</option><option value="0.001" selected>1 ms</option>
-            <option value="0.01">10 ms</option><option value="0.1">100 ms</option>
-          </select></label>
+        <div class="health-actions">
+          <label title="The accuracy this clock must keep; the verdict checks |offset| and the error bound against it">Target ±
+            <select id="ov-target">
+              <option value="0.00001">10 µs</option><option value="0.0001">100 µs</option><option value="0.001" selected>1 ms</option>
+              <option value="0.01">10 ms</option><option value="0.1">100 ms</option>
+            </select></label>
+          <button class="btn small" id="ov-copy-cli" title="Copy the equivalent ntpstats CLI command">Copy CLI</button>
+        </div>
       </div>
       <div id="cards" class="cards"></div>
       <div class="grid2">
         <div class="panel" id="ov-offset-panel" hidden><div class="panel-head"><h3>Offset</h3></div><div class="chart short" id="chart-ov"></div></div>
-        <div class="panel" id="ov-adev-panel" hidden><div class="panel-head"><h3>Overlapping ADEV</h3></div><div class="chart short" id="chart-ov-adev"></div></div>
+        <div class="panel" id="ov-adev-panel" hidden><div class="panel-head"><h3>Overlapping ADEV</h3><span class="grow"></span><span id="ov-noise-badge" class="chip teal" hidden></span></div><div class="chart short" id="chart-ov-adev"></div></div>
       </div>
       <div id="te-wrap" hidden>
         <h3>Time error <span class="hint">TE = local − reference; 0.1 Hz filter (ITU-T G.8260 definitions)</span></h3>
@@ -139,19 +163,40 @@
             <option value="">none</option>
             <option value="kalman">Kalman filter</option>
             <option value="rts">RTS smoother</option>
+            <option value="kalman-dw">Kalman (delay-weighted)</option>
             <option value="mindelay">min-delay filter</option>
+            <option value="regression">chrony regression</option>
+            <option value="feedforward">feed-forward</option>
+            <option value="hull">Huygens convex hull</option>
+            <option value="ntpd">ntpd discipline</option>
+            <option value="chrony">chrony discipline</option>
+            <option value="lockclock">NIST LOCKCLOCK</option>
+            <option value="levine-kalman">Levine Kalman</option>
+            <option value="ptp4l">ptp4l PI servo</option>
+            <option value="sptp">SPTP client</option>
           </select>
         </label>
         <label>Second panel <select id="aux"></select></label>
         <span class="grow"></span>
+        <button class="btn small" id="offset-dl-filtered" hidden>Filtered CSV</button>
         <button class="btn small" data-csv="series.csv">CSV</button>
       </div>
+      <div id="offset-scores" class="score-strip" hidden></div>
       <div class="panel"><div class="panel-head"><h3>Offset <span class="hint">reference − local · drag to zoom, double-click to reset</span></h3><span class="grow"></span><button class="mini" data-export="offset">PNG</button><button class="mini" data-expand title="Expand"><svg><use href="#i-expand"/></svg></button></div>
         <div class="chart" id="chart-offset"></div><div class="chart short" id="chart-aux"></div></div>
       <p class="note" id="offset-note"></p>
     </section>
 
     <section class="page" data-page="analyze/stability" data-title="Stability">
+      <div class="preset-bar">
+        <span>Presets:</span>
+        <div class="chips" id="stab-presets">
+          <button data-sp="classic">Classic</button>
+          <button data-sp="telecom">Telecom / PTP</button>
+          <button data-sp="metrology">Metrology</button>
+          <button data-sp="longtau">Long-τ</button>
+        </div>
+      </div>
       <div class="subcontrols">
         <div class="chips" id="kinds"></div>
         <label>τ <select id="taus">
@@ -167,6 +212,7 @@
           </select></label>
         <label class="check"><input type="checkbox" id="slopes"> slopes</label>
         <label class="check" title="Fit h_-2..h_2 and overlay the model"><input type="checkbox" id="noisefit"> noise model</label>
+        <label class="check" title="Overlay Galleani-Sesia gapped frequency ADEV"><input type="checkbox" id="gapped-adev"> gapped AVAR</label>
         <label class="check"><input type="checkbox" id="dyn"> dynamic</label>
         <label class="btn small" title="Limit mask: CSV with a header naming the statistic, e.g. tau,tdev">
           <input id="mask-input" type="file" hidden><span id="mask-label">Mask…</span></label>
@@ -179,7 +225,12 @@
       <div id="dyn-wrap" hidden class="panel"><div class="panel-head"><h3>Dynamic stability (sliding window)</h3></div>
         <div class="chart heat"><canvas id="heat"></canvas></div><p class="note" id="dyn-note"></p></div>
       <div id="noise-wrap" hidden>
-        <h3>Power-law noise model <span class="hint">S_y(f) = Σ h_α f^α, fitted to OADEV; dashed curves</span></h3>
+        <div class="panel-head" style="padding-inline:0">
+          <h3>Power-law noise model <span class="hint">S_y(f) = Σ h_α f^α, fitted to OADEV; dashed curves</span></h3>
+          <span class="grow"></span>
+          <button class="btn xs" id="copy-noise-toml">Copy TOML</button>
+          <button class="btn xs" id="copy-noise-inet">Copy INET .ini</button>
+        </div>
         <div id="noise-table" class="table-wrap"></div>
         <p class="note" id="noise-note"></p>
       </div>
@@ -244,6 +295,8 @@
           </select></label>
         <label>Temp <select id="ho-temp"><option value="">none</option></select></label>
         <label title="Peak-to-peak temperature swing during holdover">Temp swing °C <input type="number" id="ho-temp-swing" placeholder="0" step="0.5" min="0" style="width:4.5em"></label>
+        <span class="grow"></span>
+        <button class="btn small" id="ho-backtest" title="Run empirical holdover coverage backtest across 12 simulated losses">Backtest (12)</button>
       </div>
       <div id="ho-cards" class="cards"></div>
       <div class="panel"><div class="panel-head"><h3>Predicted time error after loss of reference</h3><span class="grow"></span><button class="mini" data-export="holdover">PNG</button></div>
@@ -253,6 +306,7 @@
 
     <section class="page" data-page="analyze/events" data-title="Events">
       <div id="ev-cards" class="cards"></div>
+      <div id="ev-timeline" class="ev-timeline" hidden aria-label="Event timeline"></div>
       <div id="events" class="table-wrap"></div>
     </section>
 
@@ -421,41 +475,109 @@
       <p class="note" id="va-note"></p>
     </section>
 
+    <section class="page" data-page="comply/bounds" data-title="Bounds">
+      <div class="subcontrols">
+        <label>Reference <select id="bo-ref"></select></label>
+        <label>Model <select id="bo-model">
+            <option value="all">all (compare)</option>
+            <option value="clockbound">ClockBound</option>
+            <option value="truetime">TrueTime</option>
+            <option value="chrony">chrony</option>
+            <option value="graham">Graham</option>
+            <option value="native">native bounds log</option>
+          </select></label>
+        <label title="Optional max clock drift (ppm) for TrueTime / Graham">Max drift ppm <input id="bo-drift" type="number" step="any" placeholder="auto" style="width:5.5em"></label>
+      </div>
+      <div id="bo-verdict"></div>
+      <div id="bo-cards" class="cards"></div>
+      <div class="panel"><div class="panel-head"><h3>Error vs. uncertainty bound envelope</h3><span class="grow"></span><button class="mini" data-export="bounds">PNG</button></div>
+        <div class="chart tall" id="chart-bounds"></div></div>
+      <div id="bo-table" class="table-wrap"></div>
+      <p class="note" id="bo-note"></p>
+    </section>
+
     <!-- ========================= LAB ========================= -->
     <section class="page" data-page="lab/simulate" data-title="Simulate">
-      <p class="note">A free-running clock measured through a modelled network; every dataset carries the true offset, so filters can be scored.</p>
-      <div class="presets" id="presets">
-        <button class="preset" data-preset="lan"><b>LAN</b><span>16 s poll, µs paths</span></button>
-        <button class="preset" data-preset="internet"><b>Internet</b><span>64 s poll, ms asymmetric queueing</span></button>
-        <button class="preset" data-preset="congested"><b>Congested</b><span>heavy queueing, 2 % loss</span></button>
-        <button class="preset" data-preset="route-change"><b>Route change</b><span>+4 ms at 8 h, evening congestion</span></button>
-        <button class="preset" data-preset="falseticker"><b>Falseticker</b><span>4 servers, one wrong, one stepping</span></button>
-        <button class="preset" data-preset="ptp-lan"><b>PTP LAN</b><span>1 Sync/s, switches without PTP support</span></button>
-        <button class="preset" data-preset="ptp-tc"><b>PTP + TC</b><span>transparent clocks correct queueing</span></button>
-        <button class="preset" data-preset="pool-attack"><b>Pool attack</b><span>24 servers, staged offset attack</span></button>
-        <button class="preset" data-preset="delay-attack"><b>Delay attack</b><span>asymmetric delay ramp injection</span></button>
-        <button class="preset" data-preset="cyclic-asymmetry"><b>Cyclic asymmetry</b><span>periodic directional path shift</span></button>
-      </div>
+      <p class="note">A free-running clock measured through a modelled network; every dataset carries the true offset, so filters and bound models can be scored.</p>
       <div class="subcontrols">
         <label>Duration (h) <input id="sim-hours" type="number" value="24" min="0.1" step="0.1"></label>
         <label>Seed <input id="sim-seed" type="number" value="1"></label>
-        <span class="hint">Pick a scenario above to generate it.</span>
+        <span class="hint">Pick a scenario below, or build a custom one.</span>
       </div>
+      <div id="presets">
+        <h3>Network NTP</h3>
+        <div class="presets">
+          <button class="preset" data-preset="lan"><b>LAN</b><span>16 s poll, µs paths</span></button>
+          <button class="preset" data-preset="internet"><b>Internet</b><span>64 s poll, ms asymmetric queueing</span></button>
+          <button class="preset" data-preset="congested"><b>Congested</b><span>heavy queueing, 2 % loss</span></button>
+          <button class="preset" data-preset="route-change"><b>Route change</b><span>+4 ms at 8 h, evening congestion</span></button>
+        </div>
+        <h3>PTP</h3>
+        <div class="presets">
+          <button class="preset" data-preset="ptp-lan"><b>PTP LAN</b><span>1 Sync/s, switches without PTP support</span></button>
+          <button class="preset" data-preset="ptp-tc"><b>PTP + TC</b><span>transparent clocks correct queueing</span></button>
+        </div>
+        <h3>Attacks &amp; impairments</h3>
+        <div class="presets">
+          <button class="preset" data-preset="falseticker"><b>Falseticker</b><span>4 servers, one wrong, one stepping</span></button>
+          <button class="preset" data-preset="pool-attack"><b>Pool attack</b><span>24 servers, staged offset attack</span></button>
+          <button class="preset" data-preset="delay-attack"><b>Delay attack</b><span>asymmetric delay ramp injection</span></button>
+          <button class="preset" data-preset="cyclic-asymmetry"><b>Cyclic asymmetry</b><span>periodic directional path shift</span></button>
+        </div>
+      </div>
+      <details class="details details-box" id="sim-custom-details">
+        <summary>Custom scenario builder (clock noise, Pareto/bursty queues, thermal &amp; attack ramps)</summary>
+        <form id="sim-custom-form">
+          <div class="custom-grid">
+            <label>Name <input name="name" type="text" value="custom"></label>
+            <label>Poll (s) <input name="poll" type="number" value="64" min="1" step="any"></label>
+            <label>Duration (h) <input name="hours" type="number" value="24" min="0.5" step="0.5"></label>
+            <label>Freq offset (ppm) <input name="freq_ppm" type="number" value="5" step="any"></label>
+            <label>Drift (ppb/day) <input name="drift_ppb_d" type="number" value="1" step="any"></label>
+            <label>Thermal amp (K) <input name="temp_amp" type="number" value="0" step="0.5" min="0"></label>
+            <label>Tempco (ppb/K) <input name="tempco_ppb" type="number" value="0" step="any"></label>
+            <label>Queue mean (ms) <input name="queue_ms" type="number" value="1" min="0" step="0.1"></label>
+            <label>Queue load (0–1) <input name="load" type="number" value="0.5" min="0" max="1" step="0.05"></label>
+            <label>Asymmetry (ms) <input name="asym_ms" type="number" value="0" step="0.1"></label>
+            <label>Burst corr (0–0.95) <input name="burst_corr" type="number" value="0" min="0" max="0.95" step="0.05"></label>
+            <label>Pareto α (0 = exp) <input name="pareto_alpha" type="number" value="0" min="0" step="0.5"></label>
+            <label>Delay ramp (ms/h) <input name="ramp_ms_h" type="number" value="0" step="0.1"></label>
+            <label>Seed <input name="seed" type="number" value="1" step="1"></label>
+          </div>
+          <button type="submit" class="btn primary small">Generate custom scenario</button>
+        </form>
+      </details>
     </section>
 
     <section class="page" data-page="lab/bench" data-title="Bench">
       <div class="formgrid">
         <div><h3>Scenarios</h3><div class="chips" id="bench-scenarios"></div></div>
-        <div><h3>Estimators</h3><div class="chips" id="bench-estimators"></div></div>
+        <div>
+          <div class="panel-head" style="padding:0">
+            <h3>Estimators</h3><span class="grow"></span>
+            <button class="btn xs ghost" data-bg="fast">Fast</button>
+            <button class="btn xs ghost" data-bg="closed">Closed-loop</button>
+            <button class="btn xs ghost" data-bg="multi">Multi</button>
+          </div>
+          <div class="chips" id="bench-estimators"></div>
+        </div>
       </div>
       <div class="subcontrols">
         <label>Seeds <input id="bench-seeds" type="number" value="2" min="1" max="10"></label>
         <label>Duration (h) <input id="bench-hours" type="number" value="12" min="1" step="1"></label>
+        <label>Score bounds <select id="bench-bounds">
+            <option value="">off</option>
+            <option value="truetime">TrueTime</option>
+            <option value="clockbound">ClockBound</option>
+            <option value="chrony">chrony</option>
+          </select></label>
         <span class="grow"></span>
+        <button class="btn small" id="bench-csv" hidden>CSV</button>
         <button class="btn primary" id="bench-run">Run benchmark</button>
       </div>
       <p class="note" id="bench-note">Errors are estimate − true offset after a 30-minute warm-up, mean over seeds; the bar is the RMS on a log scale, shortest is best.</p>
       <div id="bench-table" class="table-wrap"></div>
+      <div id="bench-bounds-table" class="table-wrap"></div>
     </section>
 
     <section class="page" data-page="lab/chain" data-title="PTP chain">
@@ -485,6 +607,32 @@
       <p class="note" id="ch-note"></p>
     </section>
 
+    <section class="page" data-page="lab/interop" data-title="Interop dataset">
+      <div class="subcontrols">
+        <label class="btn small"><input id="io-file" type="file" accept=".jsonl,.json,.txt" hidden>Open JSONL…</label>
+        <button class="btn small primary" id="io-bundled">Load bundled data/interop</button>
+        <label>View <select id="io-view">
+            <option value="robustness">Pool robustness</option>
+            <option value="summary">Summary</option>
+            <option value="trend">Trends</option>
+            <option value="khronos">Khronos runs</option>
+          </select></label>
+        <label>Test <select id="io-test">
+            <option value="">all</option>
+            <option value="ntp4">ntp4</option>
+            <option value="nts">nts</option>
+            <option value="ntpv5">ntpv5</option>
+            <option value="interleaved">interleaved</option>
+            <option value="roughtime">roughtime</option>
+          </select></label>
+      </div>
+      <div id="io-cards" class="cards"></div>
+      <div class="panel" id="io-chart-panel" hidden><div class="panel-head"><h3 id="io-chart-title">Offsets</h3><span class="grow"></span><button class="mini" data-export="interop">PNG</button></div>
+        <div class="chart short" id="chart-interop"></div></div>
+      <div id="io-table" class="table-wrap"></div>
+      <p class="note" id="io-note">Load an interoperability JSONL dataset (or the bundled monthly runs in <code>data/interop</code>) to inspect pool concentration, aliases, trends and RFC 9523 Khronos outcomes.</p>
+    </section>
+
     <!-- ========================= LIVE ========================= -->
     <section class="page" data-page="live/monitor" data-title="Monitor">
       <div id="live-unavailable" class="callout" hidden>Live measurement needs the installed tool (<code>pip install ntpstats</code>, then <code>ntpstats ui</code>): browsers cannot send NTP packets.</div>
@@ -506,6 +654,10 @@
         <label>Servers <input name="servers" value="pool.ntp.org" placeholder="time.cloudflare.com, ptbtime1.ptb.de"></label>
         <label>Protocol <select name="version"><option value="4">NTPv4</option><option value="5">NTPv5 (draft, experimental)</option></select></label>
         <label>Interval (s) <input name="interval" type="number" value="64" min="1"></label>
+        <div class="inline-checks">
+          <label class="check"><input type="checkbox" name="nts"> NTS (RFC 8915)</label>
+          <label class="check"><input type="checkbox" name="interleaved"> Interleaved (RFC 9769)</label>
+        </div>
         <menu>
           <button value="query" class="btn">Query once</button>
           <button value="stop" class="btn">Stop</button>
@@ -515,6 +667,15 @@
       </form>
       <div id="live-status" class="note"></div>
       <pre id="query-result" class="kv"></pre>
+      <div class="details-box" style="max-inline-size:580px">
+        <div class="panel-head" style="padding:0">
+          <h3>Roughtime signed time (RFC 10049)</h3>
+          <span class="grow"></span>
+          <button class="btn small" id="rt-run">Check Roughtime</button>
+        </div>
+        <p class="note" id="rt-note">Queries the bundled Roughtime servers with chained nonces and verifies causal consistency.</p>
+        <pre id="rt-result" class="kv"></pre>
+      </div>
     </section>
   </main>
 </div>
@@ -533,6 +694,77 @@
   <ul id="palette-list"></ul>
 </dialog>
 
+<div id="export-menu" class="popover-menu" popover="auto" role="menu">
+  <button type="button" data-menu="report">HTML report <small>.html</small></button>
+  <button type="button" data-menu="audit">Audit evidence <small>.html</small></button>
+  <hr>
+  <button type="button" data-menu="series">Offset series <small>.csv</small></button>
+  <button type="button" data-menu="filtered">Filtered offset <small>.csv</small></button>
+  <button type="button" data-menu="stability">Stability curves <small>.csv</small></button>
+  <button type="button" data-menu="summary">Summary stats <small>.json</small></button>
+  <hr>
+  <button type="button" data-menu="cli">Copy CLI command <small>ntpstats</small></button>
+</div>
+
+<dialog id="calc" class="calc-dlg" aria-labelledby="calc-title">
+  <h3 id="calc-title">Timing calculator &amp; reference</h3>
+  <div class="calc-grid">
+    <div class="calc-box">
+      <h4>Frequency ↔ drift</h4>
+      <div class="calc-row">
+        <input id="calc-freq" type="number" value="10" step="any" aria-label="Frequency value">
+        <select id="calc-freq-unit">
+          <option value="ppm">ppm (1e-6)</option>
+          <option value="ppb">ppb (1e-9)</option>
+          <option value="ppt">ppt (1e-12)</option>
+        </select>
+      </div>
+      <div class="out" id="calc-freq-out"></div>
+    </div>
+    <div class="calc-box">
+      <h4>NTP poll (2^p)</h4>
+      <div class="calc-row">
+        <input id="calc-poll" type="number" value="6" min="-6" max="17" step="1" aria-label="Poll exponent">
+        <span class="hint">poll log₂</span>
+      </div>
+      <div class="out" id="calc-poll-out"></div>
+    </div>
+    <div class="calc-box">
+      <h4>Time unit converter</h4>
+      <div class="calc-row">
+        <input id="calc-time" type="number" value="100" step="any" aria-label="Time value">
+        <select id="calc-time-unit">
+          <option value="1">s</option>
+          <option value="1e-3">ms</option>
+          <option value="1e-6" selected>µs</option>
+          <option value="1e-9">ns</option>
+          <option value="1e-12">ps</option>
+        </select>
+      </div>
+      <div class="out" id="calc-time-out"></div>
+    </div>
+    <div class="calc-box">
+      <h4>MJD ↔ POSIX ↔ UTC</h4>
+      <div class="calc-row">
+        <input id="calc-mjd" type="number" step="any" aria-label="MJD value">
+        <span class="hint">MJD</span>
+      </div>
+      <div class="out" id="calc-mjd-out"></div>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <tr><th>Noise type</th><th>α</th><th>S_y(f)</th><th>ADEV slope</th><th>TDEV slope</th></tr>
+      <tr><td>White PM</td><td>+2</td><td>f²</td><td>τ⁻¹</td><td>τ⁻½</td></tr>
+      <tr><td>Flicker PM</td><td>+1</td><td>f¹</td><td>τ⁻¹</td><td>τ⁰</td></tr>
+      <tr><td>White FM</td><td>0</td><td>f⁰</td><td>τ⁻½</td><td>τ⁺½</td></tr>
+      <tr><td>Flicker FM</td><td>−1</td><td>f⁻¹</td><td>τ⁰</td><td>τ⁺¹</td></tr>
+      <tr><td>RW FM</td><td>−2</td><td>f⁻²</td><td>τ⁺½</td><td>τ⁺³⁄₂</td></tr>
+    </table>
+  </div>
+  <form method="dialog"><menu><button class="btn">Close</button></menu></form>
+</dialog>
+
 <dialog id="help">
   <h3>Keyboard shortcuts</h3>
   <table class="keys">
@@ -542,6 +774,7 @@
     <tr><td><kbd>J</kbd> <kbd>K</kbd></td><td>next / previous dataset</td></tr>
     <tr><td><kbd>/</kbd></td><td>filter datasets</td></tr>
     <tr><td><kbd>O</kbd></td><td>open files</td></tr>
+    <tr><td><kbd>C</kbd></td><td>timing calculator</td></tr>
     <tr><td><kbd>D</kbd></td><td>show or hide the datasets panel</td></tr>
     <tr><td><kbd>T</kbd></td><td>light or dark theme</td></tr>
     <tr><td><kbd>Esc</kbd></td><td>close, reset zoom</td></tr>

@@ -18,13 +18,26 @@ const NOISE = { "2": "white PM", "1": "flicker PM", "0": "white FM", "-1": "flic
 const WORKSPACES = {
   analyze: { label: "Analyze", pages: [["overview", "Overview"], ["offset", "Offset"], ["stability", "Stability"], ["distribution", "Distribution"], ["network", "Network"], ["spectrum", "Spectrum"], ["holdover", "Holdover"], ["events", "Events"], ["poll", "Poll advisor"], ["sawtooth", "Sawtooth"]] },
   compare: { label: "Compare", pages: [["table", "Side by side"], ["fleet", "Fleet"], ["reference", "Against a reference"], ["hat", "Cornered hat"], ["khronos", "Khronos"]] },
-  comply: { label: "Comply", pages: [["timeerror", "Time error"], ["audit", "Audit"], ["validate", "Validate"]] },
-  lab: { label: "Lab", pages: [["simulate", "Simulate"], ["bench", "Bench"], ["chain", "PTP chain"]] },
+  comply: { label: "Comply", pages: [["timeerror", "Time error"], ["audit", "Audit"], ["validate", "Validate"], ["bounds", "Bounds"]] },
+  lab: { label: "Lab", pages: [["simulate", "Simulate"], ["bench", "Bench"], ["chain", "PTP chain"], ["interop", "Interop"]] },
   live: { label: "Live", pages: [["monitor", "Monitor"]] },
 };
 const WS_ORDER = Object.keys(WORKSPACES);
-const NO_DATA_OK = new Set(["compare/table", "lab/simulate", "lab/bench", "lab/chain", "live/monitor"]);
+const NO_DATA_OK = new Set(["compare/table", "lab/simulate", "lab/bench", "lab/chain", "lab/interop", "live/monitor"]);
 const GLOBAL_CONTROLS = (p) => p.startsWith("analyze/") || p.startsWith("comply/") || p === "compare/reference";
+
+const STAB_PRESETS = {
+  classic: ["oadev", "mdev", "tdev"],
+  telecom: ["tdev", "mtie", "tierms"],
+  metrology: ["oadev", "mdev", "hdev", "pdev"],
+  longtau: ["totdev", "mtot", "theo1", "theobr"],
+};
+
+const BENCH_GROUPS = {
+  fast: ["raw", "mindelay", "regression", "feedforward", "kalman"],
+  closed: ["ntpd", "chrony", "lockclock", "levine-kalman", "ptp4l", "sptp"],
+  multi: ["median", "rfc5905", "kalman-combine", "khronos", "khronos-guard", "khronos-closed", "chrony-multi", "statime"],
+};
 
 const state = {
   datasets: [], active: null, compare: new Set(), colors: {},
@@ -33,6 +46,7 @@ const state = {
   kinds: new Set(["oadev", "mdev"]), mask: null,
   charts: {}, info: null, estimators: null,
   bench: { scenarios: new Set(["lan", "internet"]), estimators: new Set(["raw", "mindelay", "regression", "kalman"]) },
+  lastBench: null, lastNoise: null, interop: null, interopReq: null, hoBacktest: 0,
   live: null, filter: "",
 };
 
@@ -228,6 +242,17 @@ function sparkSvg(vals, color) {
   return `<svg class="spark" viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.2" vector-effect="non-scaling-stroke"/></svg>`;
 }
 
+function fmtBadge(d) {
+  const f = (d.format || "").toLowerCase();
+  if (d.live || f === "live") return ["LIVE", "live"];
+  if (d.name && d.name.startsWith("simulated")) return ["SIM", "sim"];
+  if (d.name && d.name.startsWith("custom")) return ["SIM", "sim"];
+  if (/ptp|pcap/.test(f)) return ["PTP", "ptp"];
+  if (/ubx|gpsd|cggtts|rinex|ticc|circular/.test(f)) return ["GNSS", "gnss"];
+  if (/chrony|loopstats|peerstats|rawstats|ntp/.test(f)) return ["NTP", "ntp"];
+  return [(f.slice(0, 4) || "LOG").toUpperCase(), ""];
+}
+
 function renderDatasetList() {
   const ul = $("#datasets");
   const f = state.filter.toLowerCase();
@@ -237,11 +262,14 @@ function renderDatasetList() {
   $("#ds-count").textContent = state.datasets.length ? `${state.datasets.length}` : "";
   for (const d of shown) {
     const li = document.createElement("li");
+    const [blbl, bcls] = fmtBadge(d);
     li.className = d.id === state.active ? "active" : "";
     li.tabIndex = 0;
+    const spanTxt = (d.start != null && d.end != null && d.end > d.start) ? fmtDur(d.end - d.start) : fileOf(d);
+    const isSim = (d.name || "").startsWith("simulated") || (d.name || "").startsWith("custom");
     li.innerHTML = `
       <input type="checkbox" title="Overlay with the active dataset" ${state.compare.has(d.id) || d.id === state.active ? "checked" : ""} ${d.id === state.active ? "disabled" : ""} aria-label="overlay">
-      <span class="nm" title="${esc(d.name)}"><b>${esc(shortName(d))}</b><small>${d.samples.toLocaleString()} pts${d.live ? " · live" : ""} · ${esc(fileOf(d))}</small></span>
+      <span class="nm" title="${esc(d.name)}"><b>${esc(shortName(d))}</b><small><span class="badge ${bcls}">${esc(blbl)}</span>${d.samples.toLocaleString()} pts · ${esc(isSim ? spanTxt : fileOf(d))}</small></span>
       <button class="x" title="Remove" aria-label="Remove">×</button>
       ${sparkSvg(d.spark, state.colors[d.id])}`;
     li.addEventListener("click", (e) => { if (!e.target.matches("input,button")) selectDataset(d.id); });
@@ -409,6 +437,7 @@ function route() {
   state.lastPage[ws] = page;
   $$(".rail button").forEach((b) => b.classList.toggle("active", b.dataset.ws === ws));
   $("#tabs").innerHTML = WORKSPACES[ws].pages.map(([p, label]) => `<a href="#/${ws}/${p}" role="tab" class="${`${ws}/${p}` === page ? "active" : ""}">${label}</a>`).join("");
+  $("#tabs a.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   $$(".page").forEach((s) => s.classList.toggle("active", s.dataset.page === page));
   // a field left focused on a page that is now hidden would swallow the keyboard shortcuts
   if (document.activeElement && document.activeElement.closest(".page:not(.active)")) document.activeElement.blur();
@@ -428,8 +457,8 @@ const RENDER = {
   "analyze/distribution": renderDistribution, "analyze/network": renderNetwork, "analyze/spectrum": renderSpectrum,
   "analyze/holdover": renderHoldover, "analyze/events": renderEventsPage, "analyze/poll": renderPoll, "analyze/sawtooth": renderSawtooth,
   "compare/table": renderCompareTable, "compare/fleet": renderFleet, "compare/reference": renderReference, "compare/hat": renderHat, "compare/khronos": renderKhronos,
-  "comply/timeerror": renderTimeErrorPage, "comply/audit": renderAudit, "comply/validate": renderValidate,
-  "lab/simulate": () => {}, "lab/bench": renderBenchForm, "lab/chain": () => {}, "live/monitor": renderLive,
+  "comply/timeerror": renderTimeErrorPage, "comply/audit": renderAudit, "comply/validate": renderValidate, "comply/bounds": renderBounds,
+  "lab/simulate": () => {}, "lab/bench": renderBenchForm, "lab/chain": () => {}, "lab/interop": renderInterop, "live/monitor": renderLive,
 };
 
 async function render() {
@@ -468,8 +497,8 @@ function renderHealth(h) {
   box.className = `health ${v}`;
   const x = (u) => (u >= 2 ? `${u.toPrecision(2)}×` : `${Math.round(100 * u)} %`);
   const parts = [`max |offset| ${fmtSec(h.offset_max_abs)}`, `p95 ${fmtSec(h.offset_p95_abs)}`];
-  if (h.bound_max != null) parts.push(`error bound up to ${fmtSec(h.bound_max)}`);
-  if (h.usage != null) parts.push(`nearest limit: ${h.worst} at ${x(h.usage)} of ±${fmtSec(h.target)}`);
+  if (h.bound_max != null) parts.push(`bound ${fmtSec(h.bound_max)}`);
+  if (h.usage != null) parts.push(`${h.worst} ${x(h.usage)} of ±${fmtSec(h.target)}`);
   $("#ov-health-text").textContent = parts.join(" · ");
 }
 
@@ -489,6 +518,8 @@ async function renderOverview(fresh) {
   const extraCards = [];
   if (!health.__error && health.bound_max != null) extraCards.push(card("Error bound", fmtSec(health.bound_max), "max of |offset| + delay/2 + root terms", health.bound_max > health.target ? "fail" : "pass"));
   if (!health.__error && health.delay_median != null) extraCards.push(card("Round-trip delay", fmtSec(health.delay_median), `median · floor ${fmtSec(health.delay_floor)}`));
+  const evSub = ev.__error ? "" : Object.entries(ev.summary || {}).map(([k, n]) => `${n} ${k.replace(/_/g, " ")}`).join(", ") || "none detected";
+  const evCard = `<a class="card" href="#/analyze/events"><div class="k">Events</div><div class="v">${ev.__error ? "–" : String(ev.events.length)}</div><div class="s">${esc(evSub)}</div></a>`;
   $("#cards").innerHTML = [
     card("Samples", s.samples.toLocaleString(), `${fmtDur(s.span_s)} · Δt ${fmtDur(s.median_interval_s)}`),
     card("Mean offset", fmtSec(s.mean), `median ${fmtSec(p.p50)}`),
@@ -497,7 +528,7 @@ async function renderOverview(fresh) {
     card("Frequency trend", fmtPpm(s.offset_slope_ppm), `robust ${fmtPpm(s.offset_slope_robust_ppm)}`),
     card("Detrended RMS", fmtSec(s.residual_rms), `${s.outliers_5mad ?? 0} outliers > 5 MAD`),
     card("Regular sampling", `${Math.round((s.regularity ?? 1) * 100)} %`, `${s.gaps ?? 0} gaps, longest ${fmtDur(s.longest_gap_s)}`),
-    card("Events", ev.__error ? "–" : String(ev.events.length), ev.__error ? "" : Object.entries(ev.summary || {}).map(([k, n]) => `${n} ${k.replace(/_/g, " ")}`).join(", ") || "none detected"),
+    evCard,
     ...extraCards,
   ].join("");
   $("#ov-offset-panel").hidden = false;
@@ -508,11 +539,16 @@ async function renderOverview(fresh) {
   }, [series.t, series.offset]);
   const r = stab.__error ? null : stab.results.find((x) => x.taus.length);
   $("#ov-adev-panel").hidden = !r;
-  if (r) makeChart("ov-adev", $("#chart-ov-adev"), {
-    series: [{ value: (u, v) => (v == null ? "–" : tauFmt(v)) }, { label: "OADEV", stroke: PALETTE[0], width: 1.6, points: { show: true, size: 4, fill: PALETTE[0] }, value: (u, v) => fmtExp(v) }],
-    scales: { x: { time: false, distr: 3 }, y: { distr: 3 } }, legend: { show: false },
-    axes: [axis({ values: logVals(tauAxis) }), axis({ values: logVals((v) => v.toExponential(0)), size: 62 })],
-  }, [r.taus, r.dev]);
+  const nb = $("#ov-noise-badge");
+  if (r) {
+    const dom = (r.noise || []).filter((n) => n != null);
+    if (dom.length) { nb.textContent = NOISE[String(dom[0])] || String(dom[0]); nb.hidden = false; } else nb.hidden = true;
+    makeChart("ov-adev", $("#chart-ov-adev"), {
+      series: [{ value: (u, v) => (v == null ? "–" : tauFmt(v)) }, { label: "OADEV", stroke: PALETTE[0], width: 1.6, points: { show: true, size: 4, fill: PALETTE[0] }, value: (u, v) => fmtExp(v) }],
+      scales: { x: { time: false, distr: 3 }, y: { distr: 3 } }, legend: { show: false },
+      axes: [axis({ values: logVals(tauAxis) }), axis({ values: logVals((v) => v.toExponential(0)), size: 62 })],
+    }, [r.taus, r.dev]);
+  }
   $("#te-wrap").hidden = !!te.__error;
   if (!te.__error) {
     const last = (x) => (x && x.dev && x.dev.length ? x.dev[x.dev.length - 1] : null);
@@ -565,8 +601,20 @@ async function renderOffset(fresh) {
   const notes = [];
   if (first.decimated) notes.push(`Display decimated to ${first.t.length.toLocaleString()} points (min/max per bucket); statistics use all samples.`);
   if (first.overlay?.params) notes.push(`Kalman noise model from OADEV: r = ${fmtExp(first.overlay.params.r)} s², q_phase = ${fmtExp(first.overlay.params.q_phase)} s, q_freq = ${fmtExp(first.overlay.params.q_freq)} s⁻¹.`);
+  if (first.overlay_error) notes.push(`Overlay unavailable: ${first.overlay_error}.`);
   if (first.truth) notes.push("Simulated: the dashed green line is the true offset.");
   $("#offset-note").textContent = notes.join(" ");
+  $("#offset-dl-filtered").hidden = !first.overlay;
+  const scEl = $("#offset-scores");
+  if (first.scores && first.scores.raw && first.scores.overlay) {
+    const rw = first.scores.raw, ov = first.scores.overlay;
+    const gain = rw.rms > 0 ? Math.round((1 - ov.rms / rw.rms) * 100) : 0;
+    scEl.innerHTML = `<span><b>Raw RMS</b> ${fmtSec(rw.rms)}</span><span><b>${esc(first.overlay.label)} RMS</b> ${fmtSec(ov.rms)}</span><span class="chip ${gain >= 0 ? "pass" : "fail"}">${gain >= 0 ? `${gain} % better` : `${-gain} % worse`}</span><span><b>Bias</b> ${fmtSec(ov.bias)}</span><span><b>p95 |e|</b> ${fmtSec(ov.p95_abs)}</span>`;
+    scEl.hidden = false;
+  } else {
+    scEl.hidden = true;
+    scEl.innerHTML = "";
+  }
 }
 
 function onZoom(u) {
@@ -582,16 +630,18 @@ function updateRangeChip() {
 }
 
 async function renderStability(fresh) {
+  syncStabPresetChips();
   const ids = selectedIds();
   const kinds = [...state.kinds];
   if (!kinds.length) return toast("select at least one statistic", true);
   const ci = $("#ci").value;
-  const q = params({ kinds: kinds.join(","), taus: $("#taus").value, ci, mask: state.mask?.id });
+  const q = params({ kinds: kinds.join(","), taus: $("#taus").value, ci, mask: state.mask?.id, gapped: $("#gapped-adev").checked ? "1" : "" });
   const [payloads, noise] = await Promise.all([
     Promise.all(ids.map((id) => api(`/api/stability/${id}?${q}`))),
     $("#noisefit").checked ? tryApi(`/api/noise/${ids[0]}?${params({ kinds: kinds.join(",") })}`) : Promise.resolve(null),
   ]);
   if (!fresh()) return;
+  state.lastNoise = noise && !noise.__error ? noise : null;
   const tables = [], series = [{}], bands = [];
   const dashes = [[], [6, 3], [2, 3], [8, 3, 2, 3], [1, 2], [10, 4]];
   payloads.forEach((p, i) => {
@@ -628,6 +678,11 @@ async function renderStability(fresh) {
       const guides = TIME_KINDS.has(r0.kind) ? [[-0.5, "−½ white PM"], [0, "0 flicker PM"], [0.5, "+½ white FM"], [1, "+1 flicker FM"]] : [[-1, "−1 white/flicker PM"], [-0.5, "−½ white FM"], [0, "0 flicker FM"], [0.5, "+½ RW FM"]];
       for (const [k, lbl] of guides) { data.push(data[0].map((x) => y0 * Math.pow(x / x0, k))); series.push({ label: `slope ${lbl}`, stroke: css("--muted"), width: 1, dash: [2, 4], points: { show: false } }); }
     }
+  }
+  if ($("#gapped-adev").checked && payloads[0].gapped_adev && payloads[0].gapped_adev.taus.length) {
+    const gr = payloads[0].gapped_adev;
+    tables.push([gr.taus, gr.dev]);
+    series.push({ label: "gapped ADEV (G-S)", stroke: "#0d9488", width: 1.75, dash: [3, 3], points: { show: true, size: 4, fill: "#0d9488" }, value: (u, v) => fmtExp(v) });
   }
   const allTime = kinds.every((k) => TIME_KINDS.has(k)), anyTime = kinds.some((k) => TIME_KINDS.has(k));
   const su = makeChart("stability", $("#chart-stability"), {
@@ -666,7 +721,9 @@ function renderNoiseTable(n) {
     return `<tr><td>${NOISE[String(a)]}</td><td>${a}</td><td>${v > 0 ? fmtExp(v) : "–"}</td><td>${v > 0 ? `${fmtExp(lo)} … ${fmtExp(hi)}` : hi != null ? `< ${fmtExp(hi)}` : "–"}</td></tr>`;
   }).join("")}</table>`;
   const corners = (n.corners || []).map((c) => `${c.from} → ${c.to} near τ ≈ ${tauFmt(c.tau)}`).join("; ");
-  $("#noise-note").textContent = `reduced χ² ${fmtNum(n.reduced_chi2, 3)}${n.drift ? ` · drift ${fmtExp(n.drift)} /s` : ""}${corners ? ` · ${corners}` : ""}. Quick analytic intervals; ntpstats noise FILE gives bootstrap intervals, a simulator scenario and INET oscillator settings.`;
+  $("#noise-note").textContent = `reduced χ² ${fmtNum(n.reduced_chi2, 3)}${n.drift ? ` · drift ${fmtExp(n.drift)} /s` : ""}${corners ? ` · ${corners}` : ""}. Quick analytic intervals; copy TOML/INI above for simulation, or run ntpstats noise FILE for bootstrap intervals.`;
+  $("#copy-noise-toml").disabled = !n.scenario_toml;
+  $("#copy-noise-inet").disabled = !n.inet_ini;
 }
 
 async function renderSpectrum(fresh) {
@@ -695,7 +752,9 @@ async function renderHoldover(fresh) {
   let r;
   try {
     const swing = $("#ho-temp-swing").value;
-    r = await api(`/api/holdover/${state.active}?${params({ horizon: $("#ho-horizon").value, limit: $("#ho-limits").value, model: $("#ho-model").value, source: $("#ho-source").value, temperature: tempSel.value || undefined, temp_swing: swing || undefined })}`);
+    const bt = state.hoBacktest || 0;
+    state.hoBacktest = 0;
+    r = await api(`/api/holdover/${state.active}?${params({ horizon: $("#ho-horizon").value, limit: $("#ho-limits").value, model: $("#ho-model").value, source: $("#ho-source").value, temperature: tempSel.value || undefined, temp_swing: swing || undefined, backtest: bt || undefined })}`);
   } catch (e) {
     $("#ho-cards").innerHTML = card("Holdover prediction unavailable", "–", esc(e.message));
     dropChart("holdover"); $("#chart-holdover").innerHTML = "";
@@ -707,6 +766,12 @@ async function renderHoldover(fresh) {
   if (r.meta && r.meta.thermal) {
     const th = r.meta.thermal;
     cards.push(card("Thermal tempco", `${fmtNum(th.tempco * 1e9, 3)} ppb/K`, `±${fmtNum(th.tempco_se * 1e9, 3)} · R² ${fmtNum(th.r2, 3)}`));
+  }
+  if (r.backtest && r.backtest.error) {
+    toast(r.backtest.error, true);
+  } else if (r.backtest) {
+    const ok = r.backtest.coverage >= r.ci - 0.1;
+    cards.push(card("Backtest coverage", fmtPct(r.backtest.coverage), `${r.backtest.trials} trials (target ${Math.round(r.ci * 100)} %)`, ok ? "pass" : "warn"));
   }
   for (const [lim, tt] of Object.entries(r.limits || {})) cards.push(card(`within ${fmtSec(+lim)}`, tt.envelope ? fmtDur(tt.envelope) : `> ${fmtDur(r.t[r.t.length - 1])}`, `${Math.round(r.ci * 100)} % envelope; expected ${tt.mean ? fmtDur(tt.mean) : "beyond horizon"}`));
   $("#ho-cards").innerHTML = cards.join("");
@@ -798,13 +863,44 @@ async function renderNetwork(fresh) {
 function median(a) { const b = a.filter((v) => v != null).sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : 0; }
 
 const EVENT_LABEL = { phase_step: "Phase step", spike: "Spike", frequency_change: "Frequency change", delay_floor_change: "Delay-floor change", leap_smear: "Leap smear", cyclic_asymmetry: "Cyclic asymmetry", clock_consistency: "Clock consistency" };
+function syncStabPresetChips() {
+  const cur = [...state.kinds].sort().join(",");
+  $$("#stab-presets button").forEach((b) => {
+    const p = STAB_PRESETS[b.dataset.sp];
+    b.classList.toggle("on", !!p && [...p].sort().join(",") === cur);
+  });
+}
+
+const EV_COLOR = { phase_step: "#e11d48", spike: "#f97316", frequency_change: "#8b5cf6", delay_floor_change: "#06b6d4", leap_smear: "#eab308", cyclic_asymmetry: "#0d9488", clock_consistency: "#dc2626" };
 async function renderEventsPage(fresh) {
   const r = await api(`/api/events/${state.active}?${params()}`);
   if (!fresh()) return;
   const by = {};
   for (const e of r.events) by[e.kind] = (by[e.kind] || 0) + 1;
   $("#ev-cards").innerHTML = card("Events", String(r.events.length), "robust change detection") + Object.entries(EVENT_LABEL).map(([k, l]) => card(l, String(by[k] || 0))).join("");
-  if (!r.events.length) { $("#events").innerHTML = `<p class="note">No steps, spikes, frequency or route changes detected.</p>`; return; }
+  const tl = $("#ev-timeline");
+  if (!r.events.length) {
+    tl.hidden = true; tl.innerHTML = "";
+    $("#events").innerHTML = `<p class="note">No steps, spikes, frequency or route changes detected.</p>`;
+    return;
+  }
+  const ds = dsById(state.active);
+  const t0 = ds?.start ?? Math.min(...r.events.map((e) => e.time));
+  const t1 = ds?.end ?? Math.max(...r.events.map((e) => e.time));
+  const spanAll = Math.max(1, t1 - t0);
+  tl.innerHTML = r.events.map((e) => {
+    const pct = Math.min(98, Math.max(2, ((e.time - t0) / spanAll) * 100));
+    const col = EV_COLOR[e.kind] || css("--accent");
+    return `<button type="button" class="ev-tick" data-t="${e.time}" style="inset-inline-start:${pct.toFixed(2)}%;background:${col}" title="${esc(EVENT_LABEL[e.kind] || e.kind)} @ ${fmtDate(e.time)}"></button>`;
+  }).join("");
+  tl.hidden = false;
+  const jump = (t) => {
+    const d = dsById(state.active), span = Math.max(600, ((d?.end ?? t) - (d?.start ?? t)) / 50);
+    state.range = { start: t - span, end: t + span };
+    updateRangeChip();
+    go("analyze/offset");
+  };
+  $$(".ev-tick", tl).forEach((btn) => btn.addEventListener("click", () => jump(+btn.dataset.t)));
   $("#events").innerHTML = `<table><tr><th>Time</th><th>Event</th><th>Size</th><th>Score</th><th>Detail</th></tr>${r.events.map((e) => {
     const mag = e.unit === "s/s" ? `${fmtNum(e.magnitude * 1e6, 3)} ppm` : fmtSec(e.magnitude);
     let info = "";
@@ -812,13 +908,8 @@ async function renderEventsPage(fresh) {
     if (e.kind === "delay_floor_change") info = `offset shift ${fmtSec(e.detail.offset_shift)} — ${esc(e.detail.interpretation)}`;
     if (e.kind === "leap_smear") info = `${fmtNum(e.detail.hours, 1)} h`;
     return `<tr class="click" data-t="${e.time}"><td>${fmtDate(e.time)}</td><td>${EVENT_LABEL[e.kind] || esc(e.kind)}</td><td>${mag}</td><td>${Math.round(e.score)}</td><td>${info}</td></tr>`;
-  }).join("")}</table><p class="note">Click an event to see it on the offset chart.</p>`;
-  $$("#events tr.click").forEach((tr) => tr.addEventListener("click", () => {
-    const t = +tr.dataset.t, d = dsById(state.active), span = Math.max(600, ((d?.end ?? t) - (d?.start ?? t)) / 50);
-    state.range = { start: t - span, end: t + span };
-    updateRangeChip();
-    go("analyze/offset");
-  }));
+  }).join("")}</table><p class="note">Click an event marker or row to zoom to it on the offset chart.</p>`;
+  $$("#events tr.click").forEach((tr) => tr.addEventListener("click", () => jump(+tr.dataset.t)));
 }
 
 async function renderPoll(fresh) {
@@ -1222,6 +1313,187 @@ async function renderAudit(fresh) {
   $("#au-windows").innerHTML = `<table><tr><th>Start</th><th>Samples</th><th>Coverage</th><th>Max bound</th><th>Max |offset|</th><th>Status</th></tr>${r.windows.map((w) => `<tr><td>${fmtDate(w.start)}</td><td>${w.samples}</td><td>${fmtPct(w.coverage)}</td><td>${fmtSec(w.max_bound)}</td><td>${fmtSec(w.max_abs_offset)}</td><td class="${w.status === "pass" ? "pass" : "fail"}">${esc(w.status)}</td></tr>`).join("")}</table>`;
 }
 
+// -------------------------------------------------------- bounds & interop
+async function renderBounds(fresh) {
+  const me = dsById(state.active);
+  const hasTruth = !!(me && (me.columns || []).includes("true_offset"));
+  const others = state.datasets.filter((d) => d.id !== state.active);
+  const sel = $("#bo-ref"), prev = sel.value;
+  sel.innerHTML = (hasTruth ? `<option value="__truth__">true_offset (simulated)</option>` : "")
+    + others.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join("");
+  if (!sel.options.length) {
+    dropChart("bounds"); $("#chart-bounds").innerHTML = "";
+    $("#bo-verdict").innerHTML = ""; $("#bo-cards").innerHTML = ""; $("#bo-table").innerHTML = "";
+    $("#bo-note").textContent = "Open a simulated dataset (which carries true_offset) or load a reference dataset to evaluate uncertainty bounds.";
+    return;
+  }
+  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  const maxDrift = $("#bo-drift").value ? +$("#bo-drift").value * 1e-6 : undefined;
+  const boModel = $("#bo-model").value;
+  const r = await tryApi(`/api/bounds/${state.active}?${params({ ref: sel.value, model: boModel, max_drift: maxDrift, plot_model: boModel === "all" ? (state.boPlotModel || "clockbound") : undefined })}`);
+  if (!fresh()) return;
+  if (r.__error) {
+    dropChart("bounds"); $("#chart-bounds").innerHTML = "";
+    $("#bo-verdict").innerHTML = ""; $("#bo-table").innerHTML = "";
+    $("#bo-cards").innerHTML = card("Bounds unavailable", "–", esc(r.__error));
+    $("#bo-note").textContent = "";
+    return;
+  }
+  const m = r.models[r.selected] || Object.values(r.models)[0];
+  if (m) {
+    const ok = m.violation_rate === 0 && m.compared > 0;
+    $("#bo-verdict").innerHTML = verdict(ok, `${esc(r.selected)} against ${esc(r.ref_name)}: ${m.violations} violation(s) out of ${m.compared} compared (${fmtPct(m.violation_rate)}).`);
+    $("#bo-cards").innerHTML = [
+      card("Coverage", fmtPct(1 - (m.violation_rate || 0)), `${m.inside} inside / ${m.compared} compared`, ok ? "pass" : "fail"),
+      card("Median bound", fmtSec(m.median_bound), `tightness ${fmtNum(m.tightness, 2)}×`),
+      card("Median |error|", fmtSec(m.median_abs_error), `worst excess ${fmtSec(m.worst_excess)}`),
+      card("Indeterminate", String(m.indeterminate ?? 0), `ref unc ${fmtSec(m.median_reference_uncertainty)}`),
+    ].join("");
+  }
+  if (r.t && r.t.length >= 2) {
+    makeChart("bounds", $("#chart-bounds"), {
+      series: [{},
+        { label: "+bound", stroke: PALETTE[1], width: 1.3, value: (u, v) => fmtSec(v) },
+        { label: "−bound", stroke: PALETTE[1], width: 1.3, value: (u, v) => fmtSec(v) },
+        { label: "error", stroke: state.colors[state.active], width: 1.1, value: (u, v) => fmtSec(v) }],
+      bands: [{ series: [1, 2], fill: PALETTE[1] + "22" }],
+      scales: { x: { time: true } }, axes: [axis(), axis({ label: "error & bound [s]", size: 70, values: logVals((v) => fmtSec(v, 2)) })],
+    }, [r.t, r.bound, r.bound.map((x) => (x == null ? null : -x)), r.error]);
+  } else {
+    dropChart("bounds"); $("#chart-bounds").innerHTML = "";
+  }
+  const rows = Object.entries(r.models).map(([name, v]) => `<tr class="click${name === r.selected ? " selected" : ""}" data-model="${esc(name)}"><td>${esc(name)}</td><td>${v.compared}</td><td class="${v.violations ? "fail" : "pass"}">${v.violations} (${fmtPct(v.violation_rate)})</td><td>${fmtSec(v.median_bound)}</td><td>${fmtSec(v.median_abs_error)}</td><td>${fmtNum(v.tightness, 2)}×</td><td>${fmtSec(v.worst_excess)}</td></tr>`).join("");
+  $("#bo-table").innerHTML = rows ? `<table><tr><th>Model</th><th>Compared</th><th>Violations</th><th>Median bound</th><th>Median |err|</th><th>Tightness</th><th>Worst excess</th></tr>${rows}</table>` : "";
+  $$("#bo-table tr[data-model]").forEach((tr) => tr.addEventListener("click", () => {
+    state.boPlotModel = tr.dataset.model;
+    render();
+  }));
+  $("#bo-note").textContent = "Click any row to plot its ±bound envelope above. Checks ClockBound, TrueTime, chrony, and Graham bounds against simulator truth or an independent reference.";
+}
+
+async function loadInterop(opts) {
+  try {
+    state.interopReq = opts;
+    const test = $("#io-test").value;
+    const url = `/api/interop${test ? `?test=${encodeURIComponent(test)}` : ""}`;
+    state.interop = await api(url, opts);
+    renderInteropView();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+function renderInterop() {
+  $("#io-bundled").hidden = state.info && state.info.live === false;
+  if (state.interop) renderInteropView();
+  else {
+    $("#io-cards").innerHTML = "";
+    $("#io-chart-panel").hidden = true;
+    $("#io-table").innerHTML = "";
+  }
+}
+function renderInteropView() {
+  const d = state.interop;
+  if (!d) return;
+  const pv = (d.robustness && d.robustness.providers) || {};
+  const sec = (d.robustness && d.robustness.security) || {};
+  $("#io-cards").innerHTML = [
+    card("Runs / probes", `${d.robustness?.runs ?? "–"} / ${d.lines}`, `${d.robustness?.servers ?? 0} servers, ${d.robustness?.unique_addresses ?? 0} IPs`),
+    card("Eff. independent", fmtNum(pv.effective_independent, 2), `HHI ${fmtNum(pv.hhi, 3)} · top-1 ${fmtPct(pv.top1_share)}`),
+    card("NTS / NTPv5", `${(sec.nts || []).length} / ${(sec.ntpv5 || []).length}`, `interleaved ${(sec.interleaved || []).length}`),
+    card("Roughtime", String((sec.roughtime || []).length), `aliases ${(d.robustness?.aliases || []).length} group(s)`),
+  ].join("");
+  const view = $("#io-view").value;
+  const tf = $("#io-test").value;
+  if (view === "robustness") {
+    $("#io-chart-panel").hidden = true;
+    const aliases = (d.robustness?.aliases || []).map((a) => `<tr><td>${esc(a.reason)}</td><td class="nm">${esc((a.servers || []).join(", "))}</td></tr>`).join("");
+    const paired = (d.robustness?.paired_nts_ntp4 || []).map((p) => `<tr><td>${esc(p.server)}</td><td>${fmtSec(p.offset_diff_median)}</td></tr>`).join("");
+    $("#io-table").innerHTML =
+      (aliases ? `<h3>Potential aliases / shared infrastructure</h3><table><tr><th>Reason</th><th class="nm">Servers</th></tr>${aliases}</table>` : `<p class="note">No shared-IP or alias groups detected.</p>`)
+      + (paired ? `<h3>Paired NTS vs. NTPv4</h3><table><tr><th>Server</th><th>Median offset diff</th></tr>${paired}</table>` : "");
+  } else if (view === "summary") {
+    const rows = (d.summary || []).filter((r) => !tf || r.test === tf);
+    $("#io-table").innerHTML = `<table><tr><th>Test</th><th class="nm">Server</th><th>Runs</th><th>Avail</th><th>Median offset</th><th>Median delay</th></tr>${rows.map((r) => `<tr><td>${esc(r.test)}</td><td class="nm">${esc(r.server)}</td><td>${r.runs}</td><td>${fmtPct(r.availability)}</td><td>${fmtSec(r.median_offset)}</td><td>${fmtSec(r.median_delay)}</td></tr>`).join("")}</table>`;
+    const okRows = rows.filter((r) => r.median_offset != null && isFinite(r.median_offset));
+    if (okRows.length >= 2) {
+      $("#io-chart-panel").hidden = false;
+      $("#io-chart-title").textContent = "Median offset per server";
+      makeChart("interop", $("#chart-interop"), {
+        series: [{ label: "server", value: (u, v) => (v != null && okRows[v - 1] ? `${okRows[v - 1].server} (${okRows[v - 1].test})` : "–") },
+          { label: "median offset", stroke: PALETTE[0], fill: PALETTE[0] + "aa", paths: uPlot.paths.bars({ size: [0.6, 28], gap: 2 }), points: { show: false }, value: (u, v) => fmtSec(v) }],
+        scales: { x: { time: false } }, height: 210,
+        axes: [axis({ label: "server index" }), axis({ label: "offset [s]", size: 70, values: logVals((v) => fmtSec(v, 2)) })],
+      }, [okRows.map((_, i) => i + 1), okRows.map((r) => r.median_offset)]);
+    } else {
+      $("#io-chart-panel").hidden = true;
+      dropChart("interop");
+    }
+  } else if (view === "trend") {
+    const rows = (d.trend || []).filter((r) => !tf || r.test === tf);
+    $("#io-table").innerHTML = `<table><tr><th>Test</th><th class="nm">Server</th><th>Avail</th><th>Rel first</th><th>Rel last</th><th>Slope / wk</th><th>Status</th></tr>${rows.map((r) => `<tr><td>${esc(r.test)}</td><td class="nm">${esc(r.server)}</td><td>${fmtPct(r.availability)}</td><td>${fmtSec(r.rel_first)}</td><td>${fmtSec(r.rel_last)}</td><td>${fmtSec(r.slope_per_week)}</td><td class="${r.status === "ok" ? "pass" : r.status === "shift" || r.status === "gone" ? "fail" : ""}">${esc(r.status)}</td></tr>`).join("")}</table>`;
+    $("#io-chart-panel").hidden = true;
+  } else if (view === "khronos") {
+    const rows = d.khronos || [];
+    $("#io-table").innerHTML = `<table><tr><th>Run</th><th>Pool</th><th>Ans</th><th>Khronos offset</th><th>Median</th><th>Spread</th><th>Mode</th><th>Resamp</th><th>Alarm</th></tr>${rows.map((r) => `<tr><td>${esc(r.run)}</td><td>${r.pool}</td><td>${r.answered}</td><td>${fmtSec(r.offset)}</td><td>${fmtSec(r.median)}</td><td>${fmtSec(r.spread)}</td><td>${esc(r.mode)}</td><td>${r.resamples}</td><td class="${r.alarm ? "fail" : "pass"}">${r.alarm ? "ALARM" : "ok"}</td></tr>`).join("")}</table>`;
+    if (rows.length >= 2) {
+      $("#io-chart-panel").hidden = false;
+      $("#io-chart-title").textContent = "Khronos offset across runs";
+      makeChart("interop", $("#chart-interop"), {
+        series: [{ label: "run" }, { label: "Khronos offset", stroke: PALETTE[0], width: 1.6, points: { show: true, size: 5, fill: PALETTE[0] }, value: (u, v) => fmtSec(v) },
+          { label: "median", stroke: PALETTE[1], width: 1.2, dash: [4, 3], value: (u, v) => fmtSec(v) }],
+        scales: { x: { time: false } }, height: 200, axes: [axis({ label: "run #" }), axis({ label: "offset [s]", size: 70, values: logVals((v) => fmtSec(v, 2)) })],
+      }, [rows.map((_, i) => i + 1), rows.map((r) => r.offset), rows.map((r) => r.median)]);
+    } else {
+      $("#io-chart-panel").hidden = true;
+      dropChart("interop");
+    }
+  }
+}
+
+// -------------------------------------------------- timing calculator & CLI
+function cliCommand() {
+  const d = dsById(state.active);
+  const f = d ? `"${d.name}"` : "FILE";
+  const p = state.page;
+  if (p === "analyze/offset") return $("#overlay").value ? `ntpstats filter ${f}` : `ntpstats info ${f}`;
+  if (p === "analyze/events") return `ntpstats events ${f}`;
+  if (p === "analyze/stability") return `ntpstats stability ${f} -k ${[...state.kinds].join(",") || "oadev"} --taus ${$("#taus").value} --ci ${$("#ci").value}`;
+  if (p === "analyze/network") return `ntpstats network ${f} --pdv`;
+  if (p === "analyze/holdover") return `ntpstats holdover ${f} --horizon ${$("#ho-horizon").value}s --model ${$("#ho-model").value}`;
+  if (p === "analyze/poll") return `ntpstats poll ${f} --target ${$("#po-target").value || "1ms"} --model ${$("#po-model").value}`;
+  if (p === "analyze/sawtooth") return `ntpstats sawtooth ${f}`;
+  if (p === "analyze/spectrum") return `ntpstats spectrum ${f} --kind ${$("#sp-kind").value} --method ${$("#sp-method").value}`;
+  if (p === "comply/audit") return `ntpstats audit ${f} --limit ${$("#au-limit").value || "1ms"} --window ${$("#au-window").value}s`;
+  if (p === "comply/timeerror") return `ntpstats timeerror ${f} --lpf-hz ${$("#te-lpf").value} --cte-window ${$("#te-win").value}`;
+  if (p === "comply/validate") return `ntpstats validate REF ${f}`;
+  if (p === "comply/bounds") return `ntpstats bounds ${f} REF --model ${$("#bo-model").value === "all" ? "clockbound" : $("#bo-model").value}`;
+  if (p === "compare/hat") return `ntpstats hat ${selectedIds().map((i) => `"${dsName(i)}"`).join(" ") || "A B C"} --method ${$("#hat-method").value} --ci-method ${$("#hat-ci").value}`;
+  if (p === "lab/chain") return `ntpstats chain --hops ${$("#ch-hops").value} --class ${$("#ch-class").value} --delay-mechanism ${$("#ch-delay").value}${$("#ch-synce").checked ? " --synce" : ""}${$("#ch-tc").value ? ` --tc-hops ${$("#ch-tc").value}` : ""}`;
+  if (p === "lab/interop") return `ntpstats dataset data/interop`;
+  return `ntpstats info ${f}`;
+}
+function copyText(txt, label = "Copied") {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => toast(`${label}: ${txt.slice(0, 60)}${txt.length > 60 ? "…" : ""}`)).catch(() => toast(txt));
+  } else toast(txt);
+}
+function updateCalc() {
+  const fv = +$("#calc-freq").value || 0;
+  const fu = $("#calc-freq-unit").value;
+  const frac = fv * ({ ppm: 1e-6, ppb: 1e-9, ppt: 1e-12 }[fu] || 1e-6);
+  $("#calc-freq-out").innerHTML = `${fmtSec(frac * 3600)}/hour · ${fmtSec(frac * 86400)}/day<br>${fmtSec(frac * 86400 * 365.25)}/year · ${(frac * 1e6).toPrecision(4)} ppm`;
+  const p = +$("#calc-poll").value || 0;
+  const ps = Math.pow(2, p);
+  $("#calc-poll-out").innerHTML = `${fmtDur(ps)} (${ps >= 1 ? ps.toFixed(0) : ps.toPrecision(3)} s) · ${ps > 0 ? (1 / ps).toExponential(2) : "–"} Hz`;
+  const tv = (+$("#calc-time").value || 0) * (+$("#calc-time-unit").value || 1);
+  $("#calc-time-out").innerHTML = `${tv.toExponential(3)} s · ${(tv * 1e3).toPrecision(4)} ms<br>${(tv * 1e6).toPrecision(4)} µs · ${(tv * 1e9).toPrecision(4)} ns`;
+  const mjdEl = $("#calc-mjd");
+  if (!mjdEl.value) mjdEl.value = (Date.now() / 86400000 + 40587).toFixed(4);
+  const mjd = +mjdEl.value;
+  const unix = (mjd - 40587) * 86400;
+  $("#calc-mjd-out").innerHTML = isFinite(unix) ? `POSIX ${unix.toFixed(1)}<br>${fmtDate(unix)}` : "–";
+}
+
 // ----- Lab -------------------------------------------------------------------
 async function renderBenchForm() {
   if (!state.estimators) state.estimators = await api("/api/estimators");
@@ -1233,10 +1505,14 @@ async function renderBenchForm() {
   $("#bench-estimators").innerHTML = state.estimators.estimators.map((e) => `<button data-v="${esc(e.name)}" class="${state.bench.estimators.has(e.name) ? "on" : ""}" title="${esc(e.description)}${e.multi ? " (multi-server)" : ""}">${esc(e.name)}</button>`).join("");
 }
 async function runBench() {
-  const body = { scenarios: [...state.bench.scenarios], estimators: [...state.bench.estimators], seeds: [...Array(Math.max(1, +$("#bench-seeds").value || 1)).keys()].map((k) => k + 1), duration: (+$("#bench-hours").value || 12) * 3600 };
+  const boundsModel = $("#bench-bounds").value;
+  const body = { scenarios: [...state.bench.scenarios], estimators: [...state.bench.estimators], seeds: [...Array(Math.max(1, +$("#bench-seeds").value || 1)).keys()].map((k) => k + 1), duration: (+$("#bench-hours").value || 12) * 3600, bounds_model: boundsModel || undefined };
   if (!body.scenarios.length || !body.estimators.length) return toast("pick at least one scenario and one estimator", true);
   $("#bench-table").innerHTML = `<p class="note">Running ${body.scenarios.length} scenario(s) × ${body.estimators.length} estimator(s) × ${body.seeds.length} seed(s)…</p>`;
+  $("#bench-bounds-table").innerHTML = "";
   const r = await api("/api/bench", { method: "POST", body });
+  state.lastBench = r;
+  $("#bench-csv").hidden = !(r.table && r.table.length);
   const groups = {};
   for (const row of r.table) (groups[row.scenario] ??= []).push(row);
   const all = r.table.map((x) => x.rms).filter((v) => v > 0);
@@ -1247,6 +1523,9 @@ async function runBench() {
     return `<h3>${esc(sc)}</h3><table><tr><th>Estimator</th><th>RMS</th><th style="width:30%"></th><th>± seeds</th><th>Bias</th><th>p95 |e|</th><th>max |e|</th><th>MTIE 1 h</th><th>Time</th></tr>${rows.map((x, i) => `<tr><td class="${i ? "" : "best"}">${esc(x.estimator)}</td><td class="${i ? "" : "best"}">${fmtSec(x.rms)}</td>
       <td><span class="bar" style="width:${w(x.rms).toFixed(1)}%;${i ? "" : "background:var(--good)"}"></span></td><td>${fmtSec(x.rms_std)}</td><td>${fmtSec(x.bias)}</td><td>${fmtSec(x.p95_abs)}</td><td>${fmtSec(x.max_abs)}</td><td>${fmtSec(x.mtie_1h)}</td><td>${fmtSec(x.runtime_s, 2)}</td></tr>`).join("")}</table>`;
   }).join("");
+  if (r.bounds && r.bounds.length) {
+    $("#bench-bounds-table").innerHTML = `<h3>Bound coverage (${esc(boundsModel)})</h3><table><tr><th>Scenario</th><th>Estimator</th><th>Violations</th><th>Median bound</th><th>Tightness</th></tr>${r.bounds.map((b) => `<tr><td>${esc(b.scenario)}</td><td>${esc(b.estimator)}</td><td class="${b.violations ? "fail" : "pass"}">${b.violations} (${fmtPct(b.violation_rate)})</td><td>${fmtSec(b.median_bound)}</td><td>${fmtNum(b.tightness, 2)}×</td></tr>`).join("")}</table>`;
+  }
 }
 
 async function runChain() {
@@ -1291,7 +1570,7 @@ async function runChain() {
 async function renderLive() {
   const off = state.info && state.info.live === false;
   $("#live-unavailable").hidden = !off;
-  $$("#live-form button, #live-form input, #live-form select").forEach((el) => (el.disabled = off));
+  $$("#live-form button, #live-form input, #live-form select, #rt-run").forEach((el) => (el.disabled = off));
   if (!off) pollLive();
 }
 async function pollLive() {
@@ -1322,6 +1601,8 @@ function commands() {
   cmds.push({ group: "Action", label: "Download HTML report of the active dataset", run: () => reportDownload() });
   cmds.push({ group: "Action", label: "Download audit evidence report", run: () => state.active && download(`/api/export/${state.active}/audit.html?${auditParams()}`) });
   cmds.push({ group: "Action", label: "Export offset CSV", run: () => state.active && download(`/api/export/${state.active}/series.csv?${params()}`) });
+  cmds.push({ group: "Action", label: "Copy CLI command for this view", run: () => copyText(cliCommand(), "CLI") });
+  cmds.push({ group: "Tool", label: "Timing calculator & noise reference", hint: "C", run: () => { updateCalc(); $("#calc").showModal(); } });
   cmds.push({ group: "Action", label: "Toggle light / dark theme", hint: "T", run: toggleTheme });
   cmds.push({ group: "Action", label: "Show / hide datasets panel", hint: "D", run: toggleSide });
   cmds.push({ group: "Action", label: "Keyboard shortcuts", hint: "?", run: () => $("#help").showModal() });
@@ -1419,12 +1700,109 @@ function init() {
     if (!k) return;
     state.kinds.has(k) ? state.kinds.delete(k) : state.kinds.add(k);
     e.target.classList.toggle("on");
+    syncStabPresetChips();
     render();
   });
-  for (const id of ["detrend", "outliers", "overlay", "aux", "taus", "ci", "slopes", "bins", "dyn", "noisefit", "sp-kind", "sp-method", "sp-carrier", "ho-horizon", "ho-limits", "ho-model", "ho-source", "ho-temp", "ho-temp-swing",
-    "po-target", "po-model", "po-ci", "sw-ubx", "sw-sign", "kh-w", "kh-h", "va-ref", "va-warmup", "va-calibrate",
+  for (const id of ["detrend", "outliers", "overlay", "aux", "taus", "ci", "slopes", "bins", "dyn", "noisefit", "gapped-adev", "sp-kind", "sp-method", "sp-carrier", "ho-horizon", "ho-limits", "ho-model", "ho-source", "ho-temp", "ho-temp-swing",
+    "po-target", "po-model", "po-ci", "sw-ubx", "sw-sign", "kh-w", "kh-h", "va-ref", "va-warmup", "va-calibrate", "bo-ref", "bo-model", "bo-drift",
     "ref-select", "hat-method", "hat-ci", "te-lpf", "te-win", "au-limit", "au-window", "au-ref", "au-asym",
     "fl-offset", "fl-jitter", "fl-bound", "fl-age", "fl-window", "fl-mask"]) $(`#${id}`).addEventListener("change", render);
+  $("#ov-copy-cli").addEventListener("click", () => copyText(cliCommand(), "CLI"));
+  $("#stab-presets").addEventListener("click", (e) => {
+    const sp = e.target.dataset.sp;
+    if (!sp || !STAB_PRESETS[sp]) return;
+    state.kinds = new Set(STAB_PRESETS[sp]);
+    $$("#kinds button").forEach((b) => b.classList.toggle("on", state.kinds.has(b.dataset.kind)));
+    syncStabPresetChips();
+    render();
+  });
+  $("#copy-noise-toml").addEventListener("click", () => state.lastNoise?.scenario_toml && copyText(state.lastNoise.scenario_toml, "TOML"));
+  $("#copy-noise-inet").addEventListener("click", () => state.lastNoise?.inet_ini && copyText(state.lastNoise.inet_ini, "INET .ini"));
+  $("#ho-backtest").addEventListener("click", () => { state.hoBacktest = 12; render(); });
+  $("#offset-dl-filtered").addEventListener("click", () => state.active && $("#overlay").value && download(`/api/export/${state.active}/filtered.csv?${params({ overlay: $("#overlay").value })}`));
+  $("#ds-all").addEventListener("click", () => { state.datasets.forEach((d) => { if (d.id !== state.active) state.compare.add(d.id); }); renderDatasetList(); renderStatus(); render(); });
+  $("#ds-none").addEventListener("click", () => { state.compare.clear(); renderDatasetList(); renderStatus(); render(); });
+  $("#ds-clear").addEventListener("click", async () => {
+    await Promise.all(state.datasets.map((d) => api(`/api/datasets/${d.id}`, { method: "DELETE" })));
+    await refreshDatasets();
+    render();
+  });
+  $("#calc-btn").addEventListener("click", () => { updateCalc(); $("#calc").showModal(); });
+  for (const id of ["calc-freq", "calc-freq-unit", "calc-poll", "calc-time", "calc-time-unit", "calc-mjd"]) $(`#${id}`).addEventListener("input", updateCalc);
+  $("#export-menu").addEventListener("click", (e) => {
+    const act = e.target.closest("button[data-menu]")?.dataset.menu;
+    if (!act) return;
+    if ($("#export-menu").hidePopover) $("#export-menu").hidePopover();
+    if (act === "cli") return copyText(cliCommand(), "CLI");
+    if (!state.active) return toast("select a dataset first", true);
+    if (act === "report") reportDownload();
+    else if (act === "audit") download(`/api/export/${state.active}/audit.html?${auditParams()}`);
+    else if (act === "series") download(`/api/export/${state.active}/series.csv?${params()}`);
+    else if (act === "filtered") download(`/api/export/${state.active}/filtered.csv?${params({ overlay: $("#overlay").value || "kalman" })}`);
+    else if (act === "stability") download(`/api/export/${state.active}/stability.csv?${params({ kinds: [...state.kinds].join(","), taus: $("#taus").value, ci: $("#ci").value })}`);
+    else if (act === "summary") download(`/api/export/${state.active}/summary.json?${params()}`);
+  });
+  $$("[data-bg]").forEach((b) => b.addEventListener("click", () => {
+    const grp = BENCH_GROUPS[b.dataset.bg];
+    if (!grp) return;
+    state.bench.estimators = new Set(grp);
+    $$("#bench-estimators button").forEach((btn) => btn.classList.toggle("on", state.bench.estimators.has(btn.dataset.v)));
+  }));
+  $("#bench-csv").addEventListener("click", () => {
+    if (!state.lastBench?.table?.length) return;
+    const cols = ["scenario", "estimator", "runs", "rms", "rms_std", "bias", "p95_abs", "max_abs", "mtie_1h", "runtime_s"];
+    const csv = [cols.join(",")].concat(state.lastBench.table.map((r) => cols.map((c) => r[c] ?? "").join(","))).join("\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    a.download = "ntpstats-bench.csv";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  });
+  $("#sim-custom-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const custom = {
+      name: String(f.get("name") || "custom"),
+      poll: +f.get("poll") || 64,
+      duration: (+f.get("hours") || 24) * 3600,
+      freq_offset: (+f.get("freq_ppm") || 0) * 1e-6,
+      drift: (+f.get("drift_ppb_d") || 0) * 1e-9 / 86400,
+      temp_amplitude: +f.get("temp_amp") || 0,
+      tempco: (+f.get("tempco_ppb") || 0) * 1e-9,
+      queue_mean: (+f.get("queue_ms") || 0) * 1e-3,
+      load: +f.get("load") || 0.5,
+      asymmetry: (+f.get("asym_ms") || 0) * 1e-3,
+      burst_corr: +f.get("burst_corr") || 0,
+      pareto_alpha: +f.get("pareto_alpha") || 0,
+      delay_ramp: (+f.get("ramp_ms_h") || 0) * 1e-3 / 3600,
+      seed: +f.get("seed") || 1,
+    };
+    try {
+      const res = await api("/api/simulate", { method: "POST", body: { custom } });
+      await refreshDatasets(res[0].id);
+      toast(`Generated ${res[0].name}: ${res[0].samples.toLocaleString()} samples`);
+      go("analyze/offset");
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#io-bundled").addEventListener("click", () => loadInterop({ method: "POST", body: { bundled: true } }));
+  $("#io-file").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    loadInterop({ method: "POST", body: await f.text(), headers: { "Content-Type": "text/plain" } });
+  });
+  $("#io-view").addEventListener("change", renderInteropView);
+  $("#io-test").addEventListener("change", () => { if (state.interopReq) loadInterop(state.interopReq); else if (state.interop) renderInteropView(); });
+  $("#rt-run").addEventListener("click", async () => {
+    $("#rt-result").textContent = "Querying Roughtime servers…";
+    try {
+      const r = await api("/api/roughtime", { method: "POST", body: { rounds: 1 } });
+      const lines = (r.responses || []).map((x) => `${x.server}: offset ${fmtSec(x.offset)} (±${x.radi}s, rtt ${fmtSec(x.rtt)})`);
+      if (r.local_bound) lines.push(`local clock bound: [${r.local_bound[0].toFixed(3)}, ${r.local_bound[1].toFixed(3)}] s`);
+      lines.push(r.consistent ? "status: consistent" : "status: CAUSAL VIOLATION");
+      $("#rt-result").textContent = lines.join("\n");
+    } catch (err) { $("#rt-result").textContent = `Error: ${err.message}`; }
+  });
   $("#ov-target").addEventListener("change", (e) => {
     try { localStorage.setItem("ntpstats.target", e.target.value); } catch { /* storage may be unavailable */ }
     render();
@@ -1492,8 +1870,8 @@ function init() {
     try {
       if (action === "query") {
         const server = String(f.get("servers")).split(/[\s,]+/)[0];
-        const r = await api("/api/query", { method: "POST", body: { server, version: +f.get("version") } });
-        $("#query-result").textContent = `${r.server} (${r.address})  NTPv${r.version}  stratum ${r.stratum}  ${r.version === 5 ? `timescale ${r.timescale} era ${r.era}` : `refid ${r.refid}`}\noffset ${fmtSec(r.offset)}   delay ${fmtSec(r.delay)}\nroot delay ${fmtSec(r.root_delay)}   root disp ${fmtSec(r.root_dispersion)}   leap ${r.leap}`;
+        const r = await api("/api/query", { method: "POST", body: { server, version: +f.get("version"), nts: !!f.get("nts"), interleaved: !!f.get("interleaved") } });
+        $("#query-result").textContent = `${r.server} (${r.address})  NTPv${r.version}  stratum ${r.stratum}  ${r.version === 5 ? `timescale ${r.timescale} era ${r.era}` : `refid ${r.refid}`}${r.auth === "nts" ? " [NTS]" : ""}${r.interleaved ? " [interleaved]" : ""}\noffset ${fmtSec(r.offset)}   delay ${fmtSec(r.delay)}\nroot delay ${fmtSec(r.root_delay)}   root disp ${fmtSec(r.root_dispersion)}   leap ${r.leap}`;
       } else if (action === "start") {
         const r = await api("/api/monitor/start", { method: "POST", body: { source: f.get("source"), servers: f.get("servers"), interval: +f.get("interval"), version: +f.get("version") } });
         await refreshDatasets(r.id);
@@ -1515,6 +1893,7 @@ function init() {
     else if (k === "k") cycleDataset(-1);
     else if (k === "/") { e.preventDefault(); if (document.body.classList.contains("noside")) toggleSide(); $("#ds-filter").focus(); }
     else if (k === "o") $("#file-input").click();
+    else if (k === "c") { updateCalc(); $("#calc").showModal(); }
     else if (k === "d") toggleSide();
     else if (k === "t") toggleTheme();
     else if (k === "?") $("#help").showModal();
